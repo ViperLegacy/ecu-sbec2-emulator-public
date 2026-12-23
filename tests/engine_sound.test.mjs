@@ -67,6 +67,44 @@ for (const [name, rpm, throttle, map] of POINTS) {
   check('runs well inside real time', load < 0.6, `${(load * 100).toFixed(0)}% of one core here`);
 }
 
+// Keep the listening WAV above unchanged. Compare load at the same speed,
+// then exercise both sides of the limiter and a hot lift in stereo.
+{
+  const full = { rpm: 4500, throttle: 1, map: 0.97, fuel: 1 };
+  const steady = (state) => render(1, state)[0].subarray(RATE / 2);
+  const light = steady({ ...full, throttle: 0.12, map: 0.45 });
+  const outside = steady(full);
+  check('full load is louder than part throttle at 4500', rms(outside) > 1.3 * rms(light), [light, outside].map(x => rms(x).toFixed(3)).join(' -> '));
+  studio.mic = 'cabin';
+  const cabin = steady(full);
+  check('cabin softens the rasp', !bad(cabin) && centroid(cabin) < 0.8 * centroid(outside));
+  studio.mic = 'outside';
+  const [L, R] = render(1.2, t => {
+    const phase = (t % 0.3) / 0.3;
+    return { ...full, rpm: 5800 + 800 * Math.abs(phase - 0.5), fuel: phase < 0.5 ? 0 : 1 };
+  });
+  // Compare the settled portion of each half-cycle across both banks.
+  function levelAt(start) {
+    let sum = 0;
+    for (const channel of [L, R]) for (let i = 0; i < 4; i++) {
+      const a = Math.round((start + 0.3 * i) * RATE);
+      sum += rms(channel.subarray(a, a + 0.08 * RATE));
+    }
+    return sum / 8;
+  }
+  const cut = levelAt(0.06), firing = levelAt(0.21);
+  check('limiter cuts and recovers cleanly', !bad(L) && !bad(R) && cut < firing, cut.toFixed(3) + ' -> ' + firing.toFixed(3));
+  let pops = 0;
+  const amps = studio.e.banks.map(b => b.popAmp);
+  const coast = render(2, t => {
+    studio.e.banks.forEach((b, i) => {
+      if (amps[i] !== b.popAmp) { amps[i] = b.popAmp; pops++; }
+    });
+    return { rpm: 5800 - 1400 * t, throttle: 0, map: 0.16, fuel: 0 };
+  });
+  check('hot overrun pops and settles below cruise level', pops > 0 && coast.every(x => !bad(x) && rms(x.subarray(RATE)) < rms(light)), pops + ' pops');
+}
+
 const w = process.argv.indexOf('--wav');
 if (w > 0) {
   const n = all.reduce((s, [L]) => s + L.length, 0), b = Buffer.alloc(44 + n * 4);

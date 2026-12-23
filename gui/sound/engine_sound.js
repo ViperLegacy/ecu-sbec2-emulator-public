@@ -24,8 +24,7 @@
 // What differs from the original: only the four-stroke path is here, the crank does not turn itself (speed, throttle,
 // manifold pressure and the share of fuelled cylinders come from the emulator), volume and valve-lift curves are
 // tables, and the engine description is an 8.0 L Viper V10 with the odd 54/90 degree firing gaps of a 90 degree block
-// on shared crankpins and separate side pipes. Pipe sizes and valve timing are GUESSES chosen by measurement of the
-// output spectrum, not taken from a car.
+// on shared crankpins and separate side pipes. Pipe sizes and valve timing are estimates tuned by ear and by spectrum.
 
 const PI = Math.PI;
 export const RATE = 48000;
@@ -38,13 +37,13 @@ export const FIRING = [[1, 0], [10, 54], [9, 144], [4, 198], [3, 288], [6, 342],
 
 export const VIPER = {
   litres: 8.0, boreStroke: 1.031, compression: 9.1, rodRatio: 1.60, redline: 6000,
-  breath: 1.0, evo: 116, evc: 384, ivo: 340, ivc: 600, burnVar: 0.05, burnDur: 54,
+  breath: 1.0, evo: 116, evc: 384, ivo: 340, ivc: 600, burnVar: 0.11, burnDur: 54,
   headerDia: 0.045, headerLen: [0.62, 0.71, 0.58, 0.66, 0.60, 0.63, 0.68, 0.59, 0.73, 0.70],
   // collector, catalyst, sill muffler, side outlet: one line per bank, nothing joins them
-  exhaust: [[0.45, 0.070, 8000, 0.97], [0.28, 0.105, 3200, 0.90], [0.35, 0.066, 8000, 0.97], [0.62, 0.140, 3000, 0.93], [0.30, 0.064, 8000, 0.98]],
-  steep: 1.0, exNoise: 1.0, airHz: 9000,
+  exhaust: [[0.34, 0.070, 8000, 0.95], [0.23, 0.096, 3400, 0.86], [0.28, 0.066, 8000, 0.97], [0.46, 0.115, 2800, 0.87], [0.24, 0.064, 8000, 0.98]],
+  steep: 0.52, exNoise: 0.48, airHz: 3900,
   runnerLen: 0.36, plenum: 9, ductLen: 0.40, crackle: 0.35,
-  exLevel: 1, inLevel: 0.28, mechLevel: 0.16, block: [780, 1750, 3300],
+  exLevel: 1, inLevel: 0.22, mechLevel: 0.075, block: [780, 1750, 3300],
 };
 
 class Rng {
@@ -142,6 +141,7 @@ export class EngineSound {
         // small left/right length differences keep the two sides from sounding cloned
         pipes: s.exhaust.map(([len, dia, hz, g]) => new Pipe(len * (1 + 0.018 * b), PI * dia * dia / 4, cEx * 0.95, rhoEx, hz, g, s.steep, sr)),
         tip: new OnePole(clamp(0.18 * cEx / rTip, 800, 9000), sr), n1: new OnePole(3200, sr), n2: new OnePole(260, sr), air: new OnePole(s.airHz, sr),
+        pulse: 0, shell: new Biquad('bandpass', 138, 1.18, sr), edge: new OnePole(1550, sr),
         fuel: 0, popEnv: 0, popTail: 0, popAmp: 0, popRise: 0, popTau: 0.002,
         panL: Math.cos((pan + 1) * PI / 4), panR: Math.sin((pan + 1) * PI / 4),
       };
@@ -157,6 +157,7 @@ export class EngineSound {
     this.omega = 0; this.omegaTo = 0; this.thr = 0; this.mapTo = 1; this.fuel = 0; this.cranking = 0;
     this.theta = 0; this.pPlenum = PATM; this.open = 0.01; this.heat = 0.3; this.exFlow = 0; this.film = 0;
     this.tick = 0; this.phStart = 0; this.runnerFlow = 0; this.knock = 0;
+    this.flowGain = 0.12; this.flowTarget = 0.12;
     this.gEx = this.gIn = this.gMech = 1;
     this.exL = this.exR = this.intake = this.mech = 0;
     if (calibrate) this._calibrate();
@@ -165,6 +166,10 @@ export class EngineSound {
   /** rpm; throttle 0..1; map = manifold pressure / ambient; fuel = share of cylinders getting fuel; cranking 0/1. */
   set({ rpm, throttle, map, fuel, cranking }) {
     this.omegaTo = rpm * 2 * PI / 60; this.thr = throttle; this.mapTo = clamp(map, 0.15, 0.99); this.fuel = fuel; this.cranking = cranking ? 1 : 0;
+    // Fuel can resume on a closed throttle while the manifold is still under deep vacuum.
+    const vacuum = clamp((this.mapTo - 0.15) / 0.15, 0, 1);
+    const pumping = 0.12 + 0.11 * this.thr;
+    this.flowTarget = pumping + (1 - pumping) * this.fuel * (0.3 + 0.7 * vacuum);
   }
   get rpm() { return this.omega * 60 / (2 * PI); }
 
@@ -201,7 +206,7 @@ export class EngineSound {
     this.runnerFlow = 0; this.knock = 0;
     for (let i = 0; i < cyls.length; i++) this._cylinder(cyls[i], dTheta);
     this._intake(); this._exhaust(); this._mechanical();
-    this.exL *= this.gEx * s.exLevel; this.exR *= this.gEx * s.exLevel; this.intake *= this.gIn * s.inLevel;
+    this.exL *= this.gEx * s.exLevel; this.exR *= this.gEx * s.exLevel; this.intake *= this.gIn * s.inLevel * this.flowGain;
   }
 
   // Gas flow through a valve between a volume and the end of a pipe, solved implicitly so it stays stable at any lift.
@@ -250,7 +255,8 @@ export class EngineSound {
     const eff = 1 - 0.45 * dil + (s.burnVar * steady * 1.4 + 0.16 * dil) * rng.gauss();
     c.Q = c.mf * 2.55e6 * clamp(eff, 0.1, 1.25) * c.trim;
     c.burnStart = -(9 + 17 * n + 6 * (1 - load) - 6 * dil);
-    c.burnDur = s.burnDur * (1 + 0.55 * dil) * (1 + 0.08 * steady * rng.gauss());
+    const scatter = clamp(0.08 + 0.24 * (1 - load) - 0.4 * n, 0.08, 0.23);
+    c.burnDur = s.burnDur * (1 + 0.55 * dil) * (1 + scatter * steady * rng.gauss());
     c.burning = true; c.xb = 0; c.mf *= 0.02;
   }
 
@@ -275,6 +281,11 @@ export class EngineSound {
       const u = (ph - c.burnStart) / c.burnDur;
       let xb = 1;
       if (u >= 1) c.burning = false; else xb = 1 - Math.exp(-6 * u * u * u);
+      // At half burn, excite a short resonance in the block and sill. At
+      // idle the individual beats stand out, with timing and strength set by the burn.
+      if (c.xb < 0.5 && xb >= 0.5) {
+        this.banks[c.bank].pulse += Math.min(c.Q, 400) * 61 / (1 + this.omega * this.omega * 0.00065);
+      }
       if (xb > c.xb) { dq = c.Q * (xb - c.xb); c.xb = xb; }
     }
     c.T = c.P * Vn / (c.m * RGAS);
@@ -331,12 +342,16 @@ export class EngineSound {
 
   _exhaust() {
     let L = 0, R = 0;
+    // Leave some pumping noise on fuel cut. Ease into the cut over ~14 ms
+    // so even a hard limiter transition does not step the waveform.
+    this.flowGain += this.dt * 72 * (this.flowTarget - this.flowGain);
     this.exFlow -= this.exFlow * this.dt * 6;
     for (let k = 0; k < 2; k++) {
       const b = this.banks[k], p = b.pipes, last = p.length - 1;
       let num = p[0].Y * p[0].outB, den = p[0].Y;
       for (let i = 0; i < b.cyls.length; i++) { const h = b.cyls[i].header; num += h.Y * h.outF; den += h.Y; }
-      const pj = (2 * num + this._afterfire(b)) / den;
+      const pop = this._afterfire(b);
+      const pj = (2 * num + pop) / den;
       for (let i = 0; i < b.cyls.length; i++) { const c = b.cyls[i], h = c.header; h.send(h.outB + h.Z * c.U, pj - h.outF); c.Ulast = c.U; }
       let fIn = pj - p[0].outB;
       for (let i = 0; i < last; i++) {
@@ -344,9 +359,13 @@ export class EngineSound {
         a.send(fIn, j - a.outF);
         fIn = j - q.outB;
       }
-      const t = p[last], back = -b.tip.lp(t.outF) * 0.88;
+      const t = p[last], back = -b.tip.lp(t.outF) * 0.82;
       let nz = b.n1.lp(this.rng.bi()); nz -= b.n2.lp(nz);
-      const rad = b.air.lp(t.outF + back + nz * Math.abs(t.outF - back) * 0.022 * this.spec.exNoise);
+      b.pulse -= b.pulse * this.dt * 1050;
+      // Afterfire excites the sill directly even when fuel cut quiets the pipe outlet.
+      const edge = b.edge.lp(b.pulse * (1 + 1.8 * nz) + 8500 * pop);
+      const ring = b.shell.run(edge) + 0.29 * edge + 1300 * pop;
+      const rad = ring + this.flowGain * b.air.lp(t.outF + back + nz * Math.abs(t.outF - back) * 0.022 * this.spec.exNoise);
       t.send(fIn, back);
       L += rad * b.panL; R += rad * b.panR;
     }
@@ -359,17 +378,17 @@ export class EngineSound {
     b.fuel -= b.fuel * dt * 1.6;
     if (b.popEnv < 0.02) {
       const unit = this.Vd * 1.2, f = b.fuel / unit;
-      if (f > 0.15 && this.heat > 0.12 && rng.uni() < dt * Math.min(f, 6) * 7 * (0.15 + this.spec.crackle)) {
-        b.popAmp = Math.min(f, 4) * (0.25 + rng.uni()) * unit * 55000;
+      if (f > 0.15 && this.heat > 0.36 && this.spec.crackle > 0 && rng.uni() < dt * Math.min(f, 4) * 5 * (0.15 + this.spec.crackle)) {
+        b.popAmp = Math.min(f, 4) * (0.25 + rng.uni()) * unit * 850;
         b.popEnv = b.popTail = 1; b.popRise = 0; b.popTau = 0.0010 + 0.0022 * rng.uni();
-        b.fuel *= 0.35;
+        b.fuel *= 0.24;
       }
     }
     if (b.popTail <= 1e-4) return 0;
     b.popEnv -= b.popEnv * dt / b.popTau;
     b.popTail -= b.popTail * dt / (b.popTau * 4);
     b.popRise += (1 - b.popRise) * dt / 0.00012;
-    return clamp(b.popAmp * 1.25 * (b.popEnv - 0.25 * b.popTail) * b.popRise, -0.25, 0.60) * (1 + 0.5 * rng.bi());
+    return clamp(b.popAmp * 1.25 * (b.popEnv - 0.25 * b.popTail) * b.popRise, -0.25, 0.60) * (1 + 0.22 * rng.bi());
   }
 
   _mechanical() {
@@ -390,11 +409,11 @@ export class EngineSound {
 const TAPS = 47;
 export class Studio {
   constructor(engine) {
-    this.e = engine; this.mic = 'outside'; this.fade = 0; this.fadeTo = 1;
+    this.e = engine; this.mic = 'outside'; this.cabinMix = 0; this.fade = 0; this.fadeTo = 1;
     const len = [0.0297, 0.0371, 0.0411, 0.0437].map((s) => s * RATE);
     this.fl = len; this.fdn = len.map((n) => new Delay(n)); this.fdLp = len.map(() => new OnePole(2600, RATE)); this.fv = new Float64Array(4);
     this.ground = [new Delay(400), new Delay(400)];
-    this.dc = [0, 1].map(() => new OnePole(30, RATE));
+    this.dc = [0, 1].map(() => new OnePole(65, RATE));
     this.boom = [0, 1].map(() => new Biquad('bandpass', 95, 0.9, RATE));
     this.wall = [0, 1].map(() => new Biquad('lowpass', 620, 0.6, RATE));
     this.inLp = new Biquad('lowpass', 1500, 0.6, RATE); this.meLp = new Biquad('lowpass', 1400, 0.6, RATE);
@@ -423,14 +442,17 @@ export class Studio {
         s0 = s1 = s2 = s3 = 0;
         for (let i = 0, j = this.pos; i < TAPS; i++, j++) { const g = fir[i]; s0 += g * H[0][j]; s1 += g * H[1][j]; s2 += g * H[2][j]; s3 += g * H[3][j]; }
       } else { s0 = e.exL; s1 = e.exR; s2 = e.intake; s3 = e.mech; }
-      let L, R, wet;
-      if (cabin) {
-        const x = 1.2 * this.inLp.run(s2) + 1.2 * this.meLp.run(s3) + 0.10 * s2;
-        L = this.wall[0].run(s0) * 0.85 + 0.12 * s0 + x; R = this.wall[1].run(s1) * 0.85 + 0.12 * s1 + x;   // open roadster: more leaks in
-        L += 0.7 * this.boom[0].run(L); R += 0.7 * this.boom[1].run(R); wet = 0.05;
-      } else { const x = 0.55 * s2 + 0.8 * s3; L = s0 + x; R = s1 + x; wet = 0.16; }
-      this.ground[0].write(L); this.ground[1].write(R);
-      if (!cabin) { L += 0.30 * this.ground[0].read(173); R += 0.30 * this.ground[1].read(191); }
+      // Keep both microphone paths warm and crossfade over 20 ms.
+      const mix = this.cabinMix = clamp(this.cabinMix + (cabin ? 1 : -1) / (RATE * 0.02), 0, 1);
+      const inside = 1.2 * this.inLp.run(s2) + 1.2 * this.meLp.run(s3) + 0.10 * s2;
+      let carL = this.wall[0].run(s0) * 0.85 + 0.12 * s0 + inside;
+      let carR = this.wall[1].run(s1) * 0.85 + 0.12 * s1 + inside;
+      carL += 0.55 * this.boom[0].run(carL); carR += 0.55 * this.boom[1].run(carR);
+      const outside = 0.55 * s2 + 0.8 * s3;
+      this.ground[0].write(s0 + outside); this.ground[1].write(s1 + outside);
+      let L = (1 - mix) * (s0 + outside + 0.16 * this.ground[0].read(173)) + mix * carL;
+      let R = (1 - mix) * (s1 + outside + 0.16 * this.ground[1].read(191)) + mix * carR;
+      const wet = 0.16 - 0.11 * mix;
       const f = this.fv; let sum = 0;
       for (let i = 0; i < 4; i++) sum += (f[i] = this.fdLp[i].lp(this.fdn[i].read(this.fl[i])) * 0.80);
       for (let i = 0; i < 4; i++) this.fdn[i].write((i & 1 ? R : L) * 0.5 + f[i] - 0.5 * sum);
@@ -439,10 +461,11 @@ export class Studio {
       // a recorder's level control: idle stays audible, full throttle does not clip
       const pk = 0.5 * (L * L + R * R);
       this.env += (pk > this.env ? 0.0009 : 0.0001) * (pk - this.env);
-      const g = Math.pow((Math.sqrt(this.env) + 1e-4) / 0.9, -0.55) * 0.24;
+      const g = Math.pow((Math.sqrt(this.env) + 1e-4) / 0.9, -0.40) * 0.27;
       this.gain += 0.002 * ((g < 1.6 ? g : 1.6) - this.gain);
-      this.fade += (this.fadeTo - this.fade) * 0.0008;
-      const k = this.gain * this.fade * 1.15;
+      this.fade += (this.fadeTo - this.fade) * 0.00055;
+      // Reach silence before the worklet suspends at 1 rad/s.
+      const k = this.gain * this.fade * this.fade * 1.15 * clamp((e.omega - 1) / 12, 0, 1);
       outL[n] = limit(L * k); outR[n] = limit(R * k);
     }
   }
