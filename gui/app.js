@@ -18,6 +18,8 @@ import { createDisasmPanel } from './panel_disasm.js';
 import { createTuningPanel } from './panel_tuning.js';
 import { Calibration } from './calibration.js';
 import { createWorkspaces } from './workspaces.js';
+import { createDrivePanel } from './panel_drive.js';
+import { Vehicle } from '../machine/vehicle.js';
 
 const LS_EEPROM = 'viper04763555.eeprom';
 const LS_KEEPALIVE = 'viper04763555.keepalive';
@@ -50,6 +52,7 @@ class App {
     this.opts = { eClock: 2_000_000, cop: false };
     this.panels = [];
     this.seq = new Sequencer();
+    this.vehicle = new Vehicle();               // Drive page: owns crank speed, road speed, MAP and TPS while active
     this.keyCycle = null;
     this.lastSlow = 0;
     this.lastFrame = 0;
@@ -116,6 +119,7 @@ class App {
     this.lastFrame = t;
     this._guard(() => {
       if (!this.paused) this._runFor(dt);
+      for (const p of this.panels) p.tick && p.tick();
       this.seq.poll(this.m);
       this._pollKeyCycle();
       if (t - this.lastSlow > 200) {
@@ -139,6 +143,7 @@ class App {
     let emuDone = 0;
     while (emuDone < emuWanted) {
       const chunk = Math.min(5, emuWanted - emuDone);
+      this.vehicle.step(m, chunk);
       m.run(chunk);
       emuDone += chunk;
       this.seq.poll(m);
@@ -154,7 +159,7 @@ class App {
   step(kind) {
     const m = this.m;
     if (kind === 'insn') m.runCycles(1);
-    else if (kind === 'ms') m.run(1);
+    else if (kind === 'ms') { this.vehicle.step(m, 1); m.run(1); }
     else if (kind === 'pass') { const p = m.passes; m.runUntil((mm) => mm.passes > p, { timeoutMs: 50, stepMs: 0.05 }); }
     for (const p of this.panels) { p.frame && p.frame(performance.now()); p.slow && p.slow(performance.now()); }
     this._status(performance.now());
@@ -165,6 +170,7 @@ class App {
 
   /** Key cycle: key OFF, wait for the firmware power-down (F024, ~5.5 s), key ON again. */
   startKeyCycle(offMs = 6000) {
+    this.vehicle.release();
     this.m.stimulus.setRpm(0);
     this.m.inputs.key = false;
     this.keyCycle = { onAt: this.m.ms + offMs };
@@ -177,6 +183,7 @@ class App {
   runScenario(id) {
     const sc = GUI_SCENARIOS.find((s) => s.id === id);
     if (!sc) return;
+    this.vehicle.release();
     this.seq.start(this.m, sc);
     this.flash(`scenario: ${sc.label} - ${sc.note}`);
     for (const p of this.panels) p.inputsChanged && p.inputsChanged();
@@ -246,6 +253,7 @@ class App {
       'RAM names, engine readouts, maps, fault names, SCI decoding, scenarios and the pass counter are those of the 04763555 firmware and do not apply to it. ',
       'The CPU & log, SCI console (raw bytes) and raw RAM views do.') : null;
     for (const [id, label, makePanel] of [
+      ['drive', 'Drive', createDrivePanel],
       ['inputs', 'Inputs', createInputsPanel],
       ['outputs', 'Outputs', () => outputs],
       ['sci', 'SCI', createSciPanel],
@@ -255,7 +263,7 @@ class App {
       ['disasm', 'Disassembly', createDisasmPanel],
       ['log', 'CPU & log', createLogPanel],
     ]) {
-      if (id === 'tuning' && this.generic) continue;
+      if ((id === 'tuning' || id === 'drive') && this.generic) continue;
       const panel = makePanel(this);
       if (panel !== outputs) this.panels.push(panel);
       entries.push([id, label, panel.el]);
@@ -306,7 +314,7 @@ class App {
       this.telemetry.sync.classList.toggle('ok', engine.synced);
     }
     const sp = this.paused ? 'paused' : (this.speed === Infinity ? 'max' : 'x' + this.speed);
-    const seq = this.seq.status();
+    const seq = this.vehicle.active ? 'Drive page sets rpm, speed, MAP and TPS' : this.seq.status();
     const kc = this.keyCycle ? ` key-cycle (ON in ${((this.keyCycle.onAt - m.ms) / 1000).toFixed(1)} s)` : '';
     setText(this.statusEl, `t=${fmtMs(m.ms)}  pass ${m.passes}  ${sp}  achieved x${w.ratio.toFixed(w.ratio < 1 ? 2 : 1)}  host load ${(w.load * 100).toFixed(0)}%${m.faults.length ? `  FAULTS ${m.faults.length}` : ''}${seq ? '  | ' + seq : ''}${kc}`);
   }

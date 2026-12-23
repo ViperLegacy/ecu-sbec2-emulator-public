@@ -1,5 +1,5 @@
 > Live: https://sbec2-emulator.viperecu.com/  
-> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, 4fae062) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
+> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, 8454b18) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
 
 # 68HC11 emulator (SBEC2 board model)
 
@@ -57,6 +57,8 @@ for f in tests/*.mjs tests/review/*.mjs; do node $f; done
 | machine.test.mjs | 97 passed |
 | gui_smoke.test.mjs | 56 passed |
 | gui_review.test.mjs | 15 passed |
+| vehicle.test.mjs | 21 passed (2026-12-23) |
+| engine_sound.test.mjs | 18 passed (2026-12-23) |
 | review/*.mjs | 266 passed in 10 files (`util.mjs` holds helpers only) |
 
 ## Loading another dump
@@ -93,8 +95,11 @@ machine/
   outputs.js         injectors (10 slots, 4 paths), spark frames, lamps/relays; FC/FD/latch bit tables
   stimulus.js        crank (20 TIC1 edges per 720 deg) and cam (IRQ) generator, rpm ramps, VSS
   scenarios.js       key-on, crank, start, key-off helpers
+  vehicle.js         Drive page plant: pedals and gears -> engine, clutch, car -> crank, VSS, MAP, TPS
 rom/make_rom.mjs     builds rom/viper_rom.js (image + EEPROM + data/*.json as one module, no fetch)
 gui/                 app.js (loop and toolbar) + workspaces for scope, inputs, outputs, SCI, RAM, maps, tuning, disassembly and log
+  engine3d.js        the animated V10 (WebGL2, slider-crank geometry, 54/90 degree firing)
+  sound/             V10 sound in an AudioWorklet: gas dynamics ported from Meenic/firing-order (MIT, notice in the file)
 serve.mjs            static http server for the GUI
 ```
 
@@ -107,6 +112,12 @@ The API reference is the header comment of `machine/viper_machine.js`.
 The GUI runs the machine on the main thread. The sidebar switches workspaces while keeping scenario controls
 and engine telemetry visible. Related views within a workspace have their own tabs.
 
+- **Drive:** gas, brake and gear up/down (buttons, or W S E Q / arrow keys), an animated V10 and its sound.
+  `machine/vehicle.js` models the engine, automatic clutch, T56 gearbox and car, and sets crank speed, road speed,
+  MAP and TPS while it is active; a scenario or key cycle takes them back. The engine makes torque only on injector
+  events the firmware issues, so starting, the 6200 rpm limiter and the overrun fuel cut are the firmware's. Idle holds
+  the firmware's target speed with an ideal valve; the AIS stepper commands are not used. All plant constants are
+  GUESSES shaped to published figures.
 - **Scope:** crank, cam, injector, spark and vehicle speed traces.
 - **Inputs:** analog AN0-AN7, crank/cam/speed stimulus, discrete `$0400/$0401/$0405`, SPI
   smart-device replies, side-channel status, machine options.

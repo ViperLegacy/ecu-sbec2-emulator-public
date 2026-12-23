@@ -302,3 +302,59 @@ table.watch tr.chg td { background: var(--chg); }
 .bpchip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--bad); border-radius: 3px; padding: 0 0 0 4px; font: 11px var(--mono); }
 .bpchip button.x { padding: 0 4px; border: 0; background: none; }
 @media (max-width: 900px) { .dcols { grid-template-columns: 1fr; } .dlist { height: 55vh; } .dl { grid-template-columns: 14px 38px 0 minmax(130px, max-content) minmax(0, 1fr); } .dl .db { display: none; } .dlab { padding-left: 52px; } }
+
+/* ---- drive ------------------------------------------------------------------------------------------- */
+.workspace-content > .p-drive { display: grid; grid-template-rows: auto minmax(220px, 1fr) auto auto auto; gap: 8px; height: 100%; min-height: 540px; }
+.workspace-content > .p-drive > h2 { margin: 0; }
+.drive-stage { position: relative; min-height: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--scope-bg); color: #d6dde6; }
+.drive-engine { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.drive-engine:active { cursor: grabbing; }
+.drive-cyl { position: absolute; left: 0; top: 0; pointer-events: none; font: 700 12px/18px var(--mono); min-width: 18px; text-align: center; border-radius: 9px; color: #fff; }
+.drive-cyl.away { visibility: hidden; }
+.drive-view { position: absolute; right: 8px; top: 8px; min-height: 26px; }
+.drive-cyl.lit { background: #ff8a2b; color: #1a0d02; }
+.drive-slow { position: absolute; left: 10px; bottom: 7px; font-size: 11px; color: #8b97a6; pointer-events: none; }
+.drive-nogl { padding: 16px; }
+.drive-dash { display: grid; grid-template-columns: 56px minmax(0, 1fr) 78px 62px; gap: 14px; align-items: end; }
+.drive-read { display: grid; gap: 1px; } .drive-read.num { text-align: right; }
+.drive-read strong { font: 700 28px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.drive-gear.busy { color: var(--dim); }
+.drive-tach { min-width: 0; }
+.drive-tachhead { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; margin-bottom: 4px; }
+.drive-lamps { display: flex; gap: 5px; }
+.drive-lamp { font-size: 11px; line-height: 16px; padding: 0 6px; border: 1px solid var(--line); border-radius: 3px; color: var(--dim); }
+.drive-lamp.on { background: var(--mil); border-color: var(--mil); color: #1a1200; }
+.tach { padding: 0 4px; }
+.tach-bar { position: relative; height: 14px; background: var(--box); border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+.tach-fill { position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); background: var(--accent); }
+.tach-fill.red { background: var(--bad); }
+.tach-red { position: absolute; inset: 0 0 0 auto; right: 0; background: color-mix(in srgb, var(--bad) 35%, transparent); }
+.tach-scale { position: relative; height: 15px; font: 11px/15px var(--mono); color: var(--dim); }
+.tach-scale span { position: absolute; transform: translateX(-50%); }
+.drive-controls { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; align-items: stretch; user-select: none; -webkit-user-select: none; }
+.drive-controls button { min-height: 32px; border-radius: 6px; }
+.drive-key { display: grid; gap: 6px; align-content: space-between; }
+.drive-controls .drive-start { min-height: 44px; font-size: 14px; font-weight: 600; background: color-mix(in srgb, var(--accent) 24%, var(--box)); border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.drive-controls .drive-start.running { background: var(--box); border-color: var(--line); }
+.drive-sound { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.drive-sound input[type=range] { flex: 1 1 60px; width: 60px; min-width: 50px; }
+.drive-sound select { min-height: 32px; }
+.drive-gears, .drive-pedals { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.drive-shift, .pedal { display: grid; align-content: center; justify-items: center; gap: 4px; font-size: 13px; touch-action: none; }
+.drive-shift { touch-action: manipulation; }
+.pedal { position: relative; overflow: hidden; min-height: 84px !important; font-weight: 600; }
+.pedal > * { position: relative; }
+.pedal .pedal-level { position: absolute; inset: 0; transform-origin: bottom; transform: scaleY(0); background: color-mix(in srgb, var(--on) 42%, transparent); }
+.pedal.brake .pedal-level { background: color-mix(in srgb, var(--bad) 42%, transparent); }
+.drive-controls kbd { font: 11px/16px var(--mono); padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--dim); background: var(--panel); }
+.drive-note { margin: 0; }
+@media (max-width: 720px) {
+  .workspace-content > .p-drive { grid-template-rows: minmax(150px, 1fr) auto auto auto; gap: 6px; min-height: 0; height: auto; padding: 7px; }
+  .workspace-content > .p-drive > h2, .drive-tachhead .hint, .drive-controls kbd { display: none; }
+  .p-drive .drive-stage { height: clamp(150px, calc(100dvh - 595px), 420px); }
+  .drive-dash { grid-template-columns: 26px minmax(0, 1fr) 56px 40px; gap: 8px; } .drive-read strong { font-size: 20px; }
+  .drive-lamps { gap: 3px; } .drive-lamp { font-size: 10px; padding: 0 3px; white-space: nowrap; }
+  .drive-controls { grid-template-columns: 1fr 2fr; gap: 7px; } .drive-key { grid-column: 1 / -1; order: 1; grid-template-columns: 1fr 1.7fr; align-items: center; }
+  .drive-controls .drive-start { min-height: 34px; font-size: 13px; } .drive-sound { flex-wrap: nowrap; } .drive-sound button { white-space: nowrap; } .drive-sound select { width: 74px; }
+  .drive-gears { grid-template-columns: 1fr; gap: 6px; } .drive-gears .drive-shift:last-child { order: -1; } .drive-gears .drive-shift { min-height: 39px; }
+}
