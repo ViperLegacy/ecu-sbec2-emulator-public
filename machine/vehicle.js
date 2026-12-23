@@ -23,7 +23,6 @@ export const CAR = {
   dragArea: 0.95,              // Cd x A, m2
   rolling: 0.014,
   grip: 0.95,                  // braking, g
-  driveForce: 10500,           // N the driven tyres take before the clutch is made to slip
   inertia: 0.45,               // kg m2, crank + flywheel + clutch
   clutchTorque: 1000,          // N m
   efficiency: 0.90,
@@ -71,6 +70,7 @@ export class Vehicle {
     this.fuel = 0;             // share of injector events with a pulse width, smoothed over a few cylinders
     this.torque = 0;
     this.clutch = 0;           // 0 open .. 1 closed
+    this.launching = true;     // slipping the clutch to pull away; false once it has locked
     this.seen = null;
   }
 
@@ -192,7 +192,9 @@ export class Vehicle {
     const g = this.gear, k = g ? c.ratios[g] * c.final / c.wheelRadius : 0;       // crank rad per metre
     if (g && !this.shift) {
       const shaft = this.v * k * RPM;
-      if (shaft > idle * 1.12) engage = 1;
+      if (shaft < idle * 1.12) this.launching = true;
+      else if (rpm - shaft < 100 || this.gas <= 0.02) this.launching = false;
+      if (!this.launching) engage = 1;
       else {
         const bite = idle * (1.08 + 1.5 * this.gas);
         engage = this.gas > 0.02 ? smooth((rpm - bite * 0.85) / (bite * 0.6)) : 0;
@@ -203,7 +205,7 @@ export class Vehicle {
     if (g && this.clutch > 0) {
       const ie = c.inertia, iv = c.mass / (k * k);                                // car inertia seen at the crank
       const lock = ((this.omega - this.v * k) / dt + te / ie + (resist / k) / iv) / (1 / ie + 1 / iv);
-      const cap = Math.min(c.clutchTorque * this.clutch, c.driveForce / k / c.efficiency);
+      const cap = c.clutchTorque * this.clutch;                                   // above peak engine torque, so it always locks; no wheelspin model
       tc = clamp(lock, -cap, cap);
     }
     const spin = (te - tc) / c.inertia;

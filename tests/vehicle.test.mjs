@@ -65,13 +65,18 @@ car.shiftBy(1);
 drive(1500);
 check('first gear at a standstill keeps idling', car.gear === 1 && car.rpm > 600 && car.v < 0.5, `${car.rpm.toFixed(0)} rpm, ${car.mph.toFixed(1)} mph`);
 const t0 = m.ms;
-let t60 = null, minRpm = 1e9;
+let t60 = null, minRpm = 1e9, lockedAt = null, slip = 0;
 car.gasPedal = 1;
 drive(14000, () => {
   minRpm = Math.min(minRpm, car.rpm);
+  if (car.gear === 1 && !car.shift) {
+    const gap = Math.abs(car.rpm - car.gearRpm(1));
+    if (lockedAt === null) { if (gap < 60) lockedAt = car.rpm; } else slip = Math.max(slip, gap);
+  }
   if (car.gear < 4 && !car.shift && car.rpm > 5700) car.shiftBy(1);
   if (t60 === null && car.mph >= 60) t60 = (m.ms - t0) / 1000;
 });
+check('clutch locks early in first, then revs follow road speed', lockedAt !== null && lockedAt < 3500 && slip < 60, `locked at ${lockedAt?.toFixed(0)} rpm, then within ${slip.toFixed(0)} rpm`);
 check('0-60 mph like the real car (4-6 s)', t60 > 3.8 && t60 < 6, t60?.toFixed(2) + ' s');
 check('shifts up to fourth', car.gear === 4 && minRpm > 600, `min ${minRpm.toFixed(0)} rpm, ${car.mph.toFixed(0)} mph`);
 check('firmware sees the road speed', Math.abs(m.engine().vss / 2 - car.mph) < 3, `${m.engine().vss / 2} mph`);
