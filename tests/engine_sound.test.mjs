@@ -1,7 +1,7 @@
 // V10 sound engine: stability, firing-order harmonics, level and speed.
 // Run from ecu/sbec2/viper:  node emulator/tests/engine_sound.test.mjs [--wav out.wav]
 import fs from 'node:fs';
-import { EngineSound, Studio, FIRING, RATE } from '../gui/sound/engine_sound.js';
+import { EngineSound, Studio, FIRING, RATE, VIPER } from '../gui/sound/engine_sound.js';
 import { SLOT_TO_CYL } from '../machine/outputs.js';
 
 let passed = 0, failed = 0;
@@ -111,6 +111,23 @@ for (const [name, rpm, throttle, map] of POINTS) {
     return { rpm: 5800 - 1400 * t, throttle: 0, map: 0.16, fuel: 0 };
   });
   check('hot overrun pops and settles below cruise level', pops > 0 && coast.every(x => !bad(x) && rms(x.subarray(RATE)) < rms(light)), pops + ' pops');
+}
+
+// full-throttle howl: lifts 400-800 Hz under load and leaves everything else alone
+{
+  const take = (howl, state) => {
+    const st = new Studio(new EngineSound({ ...VIPER, howl }, { seed: 99 })), n = RATE * 1.2 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+    for (let i = 0; i < n; i++) { st.e.set(state); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+    return L.subarray(RATE / 2 | 0);
+  };
+  const share = (x, rpm) => { let mid = 0; const f = rpm / 24; for (let k = 1; k * f < 800; k++) if (k * f >= 400) mid += tone(x, k * f) ** 2; return 10 * Math.log10(mid / rms(x) ** 2); };
+  for (const rpm of [2500, 5000]) {
+    const s = { rpm, throttle: 1, map: 0.97, fuel: 1 }, on = take(1, s), off = take(0, s), gain = share(on, rpm) - share(off, rpm);
+    check(`full throttle ${rpm}: howl lifts the 400-800 Hz firing notes`, gain > 4 && !bad(on), `+${gain.toFixed(1)} dB`);
+  }
+  for (const [name, s] of [['idle', { rpm: 785, throttle: 0, map: 0.3, fuel: 1 }], ['cruise', { rpm: 2200, throttle: 0.15, map: 0.55, fuel: 1 }], ['overrun', { rpm: 4500, throttle: 0, map: 0.2, fuel: 0 }]]) {
+    const a = take(1, s), b = take(0, s); check(`${name}: no howl`, a.every((v, i) => v === b[i]));
+  }
 }
 
 const w = process.argv.indexOf('--wav');

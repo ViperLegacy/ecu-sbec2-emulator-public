@@ -1,5 +1,5 @@
 > Live: https://sbec2-emulator.viperecu.com/  
-> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, faccc04) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
+> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, b6b6b65) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
 
 # 68HC11 emulator (SBEC2 board model)
 
@@ -57,8 +57,8 @@ for f in tests/*.mjs tests/review/*.mjs; do node $f; done
 | machine.test.mjs | 97 passed |
 | gui_smoke.test.mjs | 56 passed |
 | gui_review.test.mjs | 15 passed |
-| vehicle.test.mjs | 22 passed (2026-12-23) |
-| engine_sound.test.mjs | 18 passed (2026-12-23) |
+| vehicle.test.mjs | 26 passed (2026-12-23) |
+| engine_sound.test.mjs | 29 passed (2026-12-23) |
 | review/*.mjs | 266 passed in 10 files (`util.mjs` holds helpers only) |
 
 ## Loading another dump

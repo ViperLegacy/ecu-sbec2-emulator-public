@@ -42,7 +42,9 @@ export const VIPER = {
   // collector, catalyst, sill muffler, side outlet: one line per bank, nothing joins them
   exhaust: [[0.34, 0.070, 8000, 0.95], [0.23, 0.096, 3400, 0.86], [0.28, 0.066, 8000, 0.97], [0.46, 0.115, 2800, 0.87], [0.24, 0.064, 8000, 0.98]],
   steep: 0.52, exNoise: 0.48, airHz: 3900,
+  idleAir: 1.7,                          // rush of air at idle; 1 = level measured in a recording, raised by ear
   runnerLen: 0.36, plenum: 9, ductLen: 0.40, crackle: 0.35,
+  howl: 1,                               // mid-range howl under throttle, matched to a recorded full-throttle pull
   exLevel: 1, inLevel: 0.22, mechLevel: 0.075, block: [780, 1750, 3300],
 };
 
@@ -141,8 +143,15 @@ export class EngineSound {
         // small left/right length differences keep the two sides from sounding cloned
         pipes: s.exhaust.map(([len, dia, hz, g]) => new Pipe(len * (1 + 0.018 * b), PI * dia * dia / 4, cEx * 0.95, rhoEx, hz, g, s.steep, sr)),
         tip: new OnePole(clamp(0.18 * cEx / rTip, 800, 9000), sr), n1: new OnePole(3200, sr), n2: new OnePole(260, sr), air: new OnePole(s.airHz, sr),
-        drone: new Biquad('bandpass', 65, 1.25, sr), idleAir: new Biquad('lowpass', 810, 0.68, sr), rumble: new Biquad('bandpass', 101, 4.2, sr),
-        flow: new OnePole(7, sr), throat: new Biquad('bandpass', 220 + b * 55, 2.2, sr),
+        drone: new Biquad('bandpass', 65, 1.25, sr), idleAir: new Biquad('lowpass', 890, 0.68, sr), rumble: new Biquad('bandpass', 101, 4.2, sr),
+        flow: new OnePole(7, sr), throat: new Biquad('bandpass', 220 + b * 55, 3, sr), boxy: new Biquad('bandpass', 588, 2.26, sr),
+        // air rushing through the pipes at idle: [gain, two band-passes in series], on its own random stream
+        airRng: new Rng(0x2545F + b * 7919),
+        rush: [[58, 201 * (1 + 0.04 * b), 3.87, 3.87], [45, 305 * (1 + 0.04 * b), 6, 6], [8, 880, 1.2, 1.6]]
+          .map(([g, f, q1, q2]) => ({ g, a: new Biquad('bandpass', f, q1, sr), b: new Biquad('bandpass', f, q2, sr) })),
+        comb: new Delay(sr * 0.03), roarRng: new Rng(0x3C6EF + b * 104729), roarLevel: new OnePole(12, sr), roar: new Biquad('bandpass', 560, 0.9, sr),
+        howlLo: new Biquad('bandpass', 560 * (1 + 0.05 * b), 1.1, sr), howlHi: new Biquad('bandpass', 700 * (1 + 0.05 * b), 1.4, sr),
+        bite: new Biquad('bandpass', 2000, 1.2, sr), biteLp: new Biquad('lowpass', 2600, 0.7, sr),
         reflection: new Delay(sr * 0.005), loss: new OnePole(950, sr),
         rasp: new Biquad('bandpass', 790 + b * 70, 5, sr),
         pulse: 0, shell: new Biquad('bandpass', 138, 1.18, sr), edge: new OnePole(1550, sr),
@@ -158,6 +167,8 @@ export class EngineSound {
     this.valveTick = 0;
     this.chatter = new Biquad('bandpass', 840, 6, sr);
     this.clack = new Biquad('bandpass', 1440, 5, sr);
+    // steady valve-train hiss under the ticks at idle; its own random stream leaves the other noise sources alone
+    this.hissRng = new Rng(0x51F15E); this.valveHiss = new Biquad('bandpass', 1200, 0.7, sr); this.valveSoft = new Biquad('lowpass', 1800, 0.7, sr);
     this.tickLp = new OnePole(5500, sr); this.knockHp = new OnePole(700, sr); this.mechLp = new OnePole(9000, sr);
     this.exFlowRef = s.litres * 1e-3 * 1.1 * s.redline / 120 * 0.42;
 
@@ -166,6 +177,7 @@ export class EngineSound {
     this.theta = 0; this.pPlenum = PATM; this.open = 0.01; this.heat = 0.3; this.exFlow = 0; this.film = 0;
     this.tick = 0; this.phStart = 0; this.runnerFlow = 0; this.knock = 0;
     this.idle = 0; this.idleTarget = 0; this.surge = 0; this.ripple = 0;
+    this.pull = this.pullTarget = 0;
     this.flowGain = 0.12; this.flowTarget = 0.12;
     this.gEx = this.gIn = this.gMech = 1;
     this.exL = this.exR = this.intake = this.mech = 0;
@@ -180,6 +192,9 @@ export class EngineSound {
     const pumping = 0.12 + 0.11 * this.thr;
     this.idleTarget = this.cranking ? 0 : clamp((rpm - 400) / 250, 0, 1) * clamp((1450 - rpm) / 500, 0, 1)
       * clamp((0.55 - this.mapTo) / 0.18, 0, 1) * fuel;
+    // How hard the engine is pulling. Zero below 20 % throttle and on fuel cut, so idle, cruise and overrun have no howl.
+    const open = clamp((throttle - 0.2) / 0.5, 0, 1);
+    this.pullTarget = open * open * (3 - 2 * open) * fuel * clamp((rpm - 900) / 700, 0, 1);
     this.flowTarget = pumping + (1 - pumping) * this.fuel * (0.3 + 0.7 * vacuum);
   }
   get rpm() { return this.omega * 60 / (2 * PI); }
@@ -187,7 +202,7 @@ export class EngineSound {
   // Hold full throttle at 70 % of the redline for a moment and set every source to the same level, so exLevel,
   // inLevel and mechLevel are true proportions.
   _calibrate() {
-    const t = new EngineSound({ ...this.spec, exLevel: 1, inLevel: 1, mechLevel: 1 }, { oversample: this.over, calibrate: false });
+    const t = new EngineSound({ ...this.spec, exLevel: 1, inLevel: 1, mechLevel: 1, howl: 0 }, { oversample: this.over, calibrate: false });
     t.set({ rpm: this.spec.redline * 0.7, throttle: 1, map: 0.98, fuel: 1 }); t.omega = t.omegaTo; t.heat = 1;
     const hp = [35, 35, 35].map((f) => new OnePole(f, t.sr));
     let e = 0, i = 0, m = 0, k = 0;
@@ -364,9 +379,11 @@ export class EngineSound {
   }
 
   _exhaust() {
+    const s = this.spec;
     let L = 0, R = 0;
     // Leave some pumping noise on fuel cut. Ease into the cut over ~14 ms
     // so even a hard limiter transition does not step the waveform.
+    this.pull += this.dt * 60 * (this.pullTarget - this.pull);
     this.flowGain += this.dt * 72 * (this.flowTarget - this.flowGain);
     this.exFlow -= this.exFlow * this.dt * 6;
     for (let k = 0; k < 2; k++) {
@@ -393,28 +410,44 @@ export class EngineSound {
       // Average several pulses to sustain turbulent flow between firings.
       // The low pipe modes linger, while each attack excites a shorter rasp.
       const flow = b.flow.lp(b.pulse), hiss = flow * noise;
-      const rumble = b.rumble.run(0.36 * raw + 7 * hiss) + b.throat.run(0.78 * raw + 18 * hiss);
+      const rumble = b.rumble.run(0.36 * raw) + b.throat.run(0.7 * raw + 10 * hiss);
       const rasp = b.rasp.run(0.43 * edge * (1 + 1.25 * noise));
       // An inverted return from each open outlet gives the idle its hollow
       // tone. Shorten the return time as a group of stronger pulses passes.
       const trip = 0.00385 + k * 0.00075 - 2.15e-6 * Math.min(flow, 800);
       const echo = b.loss.lp(b.reflection.read(this.sr * trip));
       b.reflection.write(raw - 0.59 * echo);
-      // Cut the steady 65 Hz drone and round off individual pressure peaks.
+      // Cut the steady 65 Hz drone and the boxy 600 Hz range, and round off individual pressure peaks.
       const sill = raw + rumble + rasp - 0.38 * echo;
-      const body = sill - b.drone.run(sill);
+      const wind = flow * b.airRng.bi();
+      let air = 0;
+      for (let i = 0; i < 3; i++) { const h = b.rush[i]; air += h.b.run(h.a.run(h.g * s.idleAir * wind)); }
+      const body = air + sill - b.drone.run(sill) - b.boxy.run(sill);
       let rad = raw + this.idle * (b.idleAir.run(1.37 * body / (1 + Math.abs(body) * 0.0011)) - 0.99 * raw);
+      if (this.pull > 1e-4 || this.pullTarget > 0) rad += s.howl * this.pull * (this._howl(b, raw) - raw);
       if (k === 0) {
-        // A slightly longer path from one sill keeps the two banks' idle
-        // harmonics from cancelling in mono. Vary the delay with flow.
+        // A little of a slightly longer path from one sill, varying with flow. More of it cancels the
+        // 130 Hz idle note between the banks.
         const delay = 0.00148 + Math.min(flow, 600) * 8e-7;
         this.side.write(rad);
-        rad += 0.85 * this.idle * (this.side.read(this.sr * delay) - rad);
+        rad += 0.15 * this.idle * (this.side.read(this.sr * delay) - rad);
       }
       t.send(fIn, back);
       L += rad * b.panL; R += rad * b.panR;
     }
     this.exL = L; this.exR = R;
+  }
+
+  // Full-throttle voice of one bank. Averaging each pulse with the one a bank firing (144 degrees) earlier keeps the firing
+  // notes and drops the rough tones between them; that is then lifted around 500-800 Hz, with roar that fades as revs rise.
+  _howl(b, raw) {
+    const period = clamp(0.8 * PI / Math.max(this.omega, 1), 0.002, 0.029);
+    const clean = 0.4 * raw + 0.6 * b.comb.read(this.sr * period);
+    b.comb.write(clean);
+    const size = Math.abs(raw), rough = b.roarRng.bi() * (0.4 * b.roarLevel.lp(size) + 0.6 * size);
+    const roar = 1 + 3 * clamp((420 - this.omega) / 220, 0, 1);
+    const voice = 6 * b.howlLo.run(clean) + 5 * b.howlHi.run(clean) + roar * b.roar.run(rough) + 1.2 * b.biteLp.run(b.bite.run(clean + 0.7 * rough));
+    return 0.42 * (0.2 * raw + 0.6 * clean + voice);
   }
 
   // Unburnt mixture lighting up in the hot exhaust: the pops on the overrun.
@@ -443,7 +476,8 @@ export class EngineSound {
     this.valveTick -= this.valveTick * dt * 2200;
     this.tick -= this.tick * dt * 2600;
     let y = this.mechLp.lp(this.res[0].run(ex) * 1.2 + this.res[1].run(ex) + this.res[2].run(ex) * 0.8) * this.gMech * this.spec.mechLevel;
-    y += this.idle * this.spec.mechLevel * 20 * chatter;
+    const soft = this.valveSoft.run(this.valveHiss.run(this.hissRng.bi()));
+    y += this.idle * this.spec.mechLevel * (12 * chatter + 1.45 * soft);
     if (this.cranking) {                                              // starter pinion
       this.phStart += this.omega * 11.5 * dt; if (this.phStart > 2 * PI) this.phStart -= 2 * PI;
       const p = this.phStart;
