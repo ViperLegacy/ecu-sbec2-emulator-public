@@ -270,9 +270,9 @@ class App {
     }
     this.workspaces = createWorkspaces('Emulator workspaces', entries, {
       sidebar: true,
-      initial: this._loadUi().workspace,
+      initial: this.generic ? this._loadUi().workspace : 'drive',
       onSelect: id => {
-        this._saveUi({ workspace: id });
+        if (this.generic) this._saveUi({ workspace: id });
         this.refreshStatus();
       },
     });

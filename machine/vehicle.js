@@ -196,8 +196,13 @@ export class Vehicle {
       else if (rpm - shaft < 100 || this.gas <= 0.02) this.launching = false;
       if (!this.launching) engage = 1;
       else {
-        const bite = idle * (1.08 + 1.5 * this.gas);
-        engage = this.gas > 0.02 ? smooth((rpm - bite * 0.85) / (bite * 0.6)) : 0;
+        // Start on engine speed, then release the pedal as the gearbox input
+        // catches up. Using shaft speed keeps the anti-stall margin in every gear.
+        const bite = idle * (1.08 + 0.56 * this.gas);
+        const takeup = smooth((rpm - bite * 0.85) / (bite * 0.6));
+        const progress = smooth((shaft / idle - 0.55) / 1.15);
+        const antiStall = smooth((rpm / idle - 1.02) / 0.45);
+        engage = this.gas > 0.02 ? takeup + progress * (antiStall - takeup) : 0;
       }
     }
     this.clutch = engage < this.clutch ? Math.max(engage, this.clutch - dt / 0.04) : Math.min(engage, this.clutch + dt / 0.16);
