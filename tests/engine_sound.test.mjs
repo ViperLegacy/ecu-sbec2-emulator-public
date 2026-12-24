@@ -55,7 +55,7 @@ for (const [name, rpm, throttle, map] of POINTS) {
     const levels = Array.from({ length: 50 }, (_, i) => rms(mono.subarray(i * RATE / 50, (i + 1) * RATE / 50))).sort((a, b) => a - b);
     check('idle rumble carries between beats', levels[5] > 0.45 * levels[44], (levels[5] / levels[44]).toFixed(2));
     const third = tone(mono, 7.5 * f1), fourth = tone(mono, 10 * f1);
-    check('idle bank harmonics stand out above the steady 65 Hz drone', Math.max(third, fourth) > 2 * five,
+    check('idle keeps a 65 Hz burble under the bank harmonics', Math.max(third, fourth) > 1.3 * five && five > 0.35 * Math.max(third, fourth),
       [five, third, fourth].map(x => x.toFixed(3)).join(' / '));
   }
   check(`${name}: clean output`, !bad(L) && !bad(R) && rms(L) > 0.03, `rms ${rms(L).toFixed(3)}, brightness ${centroid(L).toFixed(0)} Hz, plenum ${(studio.e.pPlenum / 101325).toFixed(2)} (asked ${map})`);
