@@ -130,6 +130,18 @@ for (const [name, rpm, throttle, map] of POINTS) {
   }
 }
 
+// idle purr: the firing notes stand further above the roughness between them
+{
+  const clear = (idlePurr) => {
+    const st = new Studio(new EngineSound({ ...VIPER, idlePurr }, { seed: 21 })), n = RATE * 3 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+    for (let i = 0; i < n; i++) { st.e.set({ rpm: 785, throttle: 0, map: 0.3, fuel: 1 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+    const x = L.subarray(RATE), f1 = 785 / 60, sum = (o) => Math.hypot(...o.map((k) => tone(x, k * f1)));
+    return sum([5, 7.5, 10, 12.5]) / sum([5.5, 6, 6.5, 8, 8.5, 9, 9.5, 11, 11.5]);
+  };
+  const on = clear(1), off = clear(0);
+  check('idle purr: clearer notes, less roughness', on > 1.3 * off, `${off.toFixed(1)} -> ${on.toFixed(1)}`);
+}
+
 // lifting off: quieter than full throttle but not silent, and only with the throttle shut
 {
   const take = (coast, before, after) => {

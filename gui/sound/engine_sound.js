@@ -42,8 +42,9 @@ export const VIPER = {
   // collector, catalyst, sill muffler, side outlet: one line per bank, nothing joins them
   exhaust: [[0.34, 0.070, 8000, 0.95], [0.23, 0.096, 3400, 0.86], [0.28, 0.066, 8000, 0.97], [0.46, 0.115, 2800, 0.87], [0.24, 0.064, 8000, 0.98]],
   steep: 0.52, exNoise: 0.48, airHz: 3900,
-  idleAir: 1.2,                          // rush of air at idle; 1 = level measured in a recording
-  idleBurble: 0.55,                      // how much of the deep 65 Hz firing note stays at idle, 0..1
+  idleAir: 0.8,                          // rush of air at idle; 1 = level measured in a recording
+  idleBurble: 0.8,                       // how much of the deep 65 Hz firing note stays at idle, 0..1
+  idlePurr: 1,                           // evens out the idle into clear low notes, 0..1; 1 = matched to a recorded SRT idle
   runnerLen: 0.36, plenum: 9, ductLen: 0.40, crackle: 0.35,
   coast: 1,                              // rumble as the revs fall with the throttle shut and the fuel cut
   howl: 1,                               // mid-range howl under throttle, matched to a recorded full-throttle pull
@@ -145,12 +146,13 @@ export class EngineSound {
         // small left/right length differences keep the two sides from sounding cloned
         pipes: s.exhaust.map(([len, dia, hz, g]) => new Pipe(len * (1 + 0.018 * b), PI * dia * dia / 4, cEx * 0.95, rhoEx, hz, g, s.steep, sr)),
         tip: new OnePole(clamp(0.18 * cEx / rTip, 800, 9000), sr), n1: new OnePole(3200, sr), n2: new OnePole(260, sr), air: new OnePole(s.airHz, sr),
-        drone: new Biquad('bandpass', 65, 1.25, sr), idleAir: new Biquad('lowpass', 800, 0.68, sr), rumble: new Biquad('bandpass', 101, 4.2, sr),
+        drone: new Biquad('bandpass', 65, 1.25, sr), idleAir: new Biquad('lowpass', 600, 0.68, sr), rumble: new Biquad('bandpass', 101, 4.2, sr),
         flow: new OnePole(7, sr), throat: new Biquad('bandpass', 220 + b * 55, 3, sr), boxy: new Biquad('bandpass', 588, 2.26, sr),
         // air rushing through the pipes at idle: [gain, two band-passes in series], on its own random stream
         airRng: new Rng(0x2545F + b * 7919),
         rush: [[58, 201 * (1 + 0.04 * b), 3.87, 3.87], [45, 305 * (1 + 0.04 * b), 6, 6], [6, 880, 1.2, 1.6]]
           .map(([g, f, q1, q2]) => ({ g, a: new Biquad('bandpass', f, q1, sr), b: new Biquad('bandpass', f, q2, sr) })),
+        purrComb: new Delay(sr * 0.06), purr: new Biquad('bandpass', 104, 2, sr),
         coastComb: new Delay(sr * 0.03), coastHp: new OnePole(110, sr), coastBp: new Biquad('bandpass', 330, 0.7, sr),
         comb: new Delay(sr * 0.03), roarRng: new Rng(0x3C6EF + b * 104729), roarLevel: new OnePole(12, sr), roar: new Biquad('bandpass', 560, 0.9, sr),
         howlLo: new Biquad('bandpass', 560 * (1 + 0.05 * b), 1.1, sr), howlHi: new Biquad('bandpass', 700 * (1 + 0.05 * b), 1.4, sr),
@@ -417,7 +419,7 @@ export class EngineSound {
       // Average several pulses to sustain turbulent flow between firings.
       // The low pipe modes linger, while each attack excites a shorter rasp.
       const flow = b.flow.lp(b.pulse), hiss = flow * noise;
-      const rumble = b.rumble.run(0.36 * raw) + b.throat.run(0.7 * raw + 10 * hiss);
+      const rumble = b.rumble.run(0.36 * raw) + (1 - 0.5 * s.idlePurr) * b.throat.run(0.7 * raw + 10 * hiss);
       const rasp = b.rasp.run(0.43 * edge * (1 + 1.25 * noise));
       // An inverted return from each open outlet gives the idle its hollow
       // tone. Shorten the return time as a group of stronger pulses passes.
@@ -425,7 +427,11 @@ export class EngineSound {
       const echo = b.loss.lp(b.reflection.read(this.sr * trip));
       b.reflection.write(raw - 0.59 * echo);
       // Ease the steady 65 Hz drone, cut the boxy 600 Hz range, and round off individual pressure peaks.
-      const sill = raw + rumble + rasp - 0.38 * echo;
+      // Averaging with earlier bank firings (144 degrees apart) keeps the firing notes and drops the roughness between them.
+      const beat = clamp(0.8 * PI / Math.max(this.omega, 1), 0.002, 0.058), mixed = 0.7 * s.idlePurr;
+      const smooth = (1 - mixed) * (raw + rumble + rasp - 0.38 * echo) + mixed * b.purrComb.read(this.sr * beat);
+      b.purrComb.write(smooth);
+      const sill = smooth + 1.5 * s.idlePurr * b.purr.run(smooth);
       const wind = flow * b.airRng.bi();
       let air = 0;
       for (let i = 0; i < 3; i++) { const h = b.rush[i]; air += h.b.run(h.a.run(h.g * s.idleAir * wind)); }
