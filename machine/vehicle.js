@@ -25,6 +25,7 @@ export const CAR = {
   dragArea: 0.95,              // Cd x A, m2
   rolling: 0.014,
   grip: 0.95,                  // braking, g
+  fallMap: 0.24,               // manifold pressure / ambient held while the revs fall in neutral
   inertia: 0.45,               // kg m2, crank + flywheel + clutch
   clutchTorque: 1000,          // N m
   efficiency: 0.90,
@@ -175,11 +176,14 @@ export class Vehicle {
     const rpm = this.rpm, err = clamp((idle - rpm) / idle, -1, 1);
     if (this.throttle < 0.02 && this.clutch < 0.5 && this.fuel > 0.5 && rpm < idle * 1.6) this.idleAir = clamp(this.idleAir + err * 0.020 * dt, 0.003, 0.05);
     const damp = clamp(this.accelRpm / idle, -4, 4) * 0.0035;                 // opens a little as the revs fall
-    const area = clamp(this.idleAir + 0.030 * err - damp, 0.001, 0.06) + Math.pow(this.throttle, 1.55) * 0.95;
+    let area = clamp(this.idleAir + 0.030 * err - damp, 0.001, 0.06) + Math.pow(this.throttle, 1.55) * 0.95;
 
     // Manifold: throttle flow in, engine pumping out. Lengths and volumes are folded into two constants.
     const pr = this.map, psi = pr < 0.53 ? 1 : Math.sqrt(Math.max(0, 1 - ((pr - 0.53) / 0.47) ** 2));
     const pump = rpm / 60 * 0.5 * 8.0 / 11.0 * volumetric(rpm);                // manifold volumes per second
+    // In neutral the idle valve bleeds air in as the revs fall, so the manifold does not snap to full vacuum and the
+    // engine takes about two seconds from 3000 rpm to idle, as in a recorded SRT. In gear the drivetrain sets the pace.
+    if (this.gear === 0) area = Math.max(area, CAR.fallMap * pump / 260 * smooth((rpm / idle - 1.05) / 0.4));
     // semi-implicit in p, so it cannot ring at high speed or wide throttle
     const inflow = area * 260 * psi;
     this.map = clamp((pr + inflow * dt) / (1 + pump * dt), 0.12, 1);

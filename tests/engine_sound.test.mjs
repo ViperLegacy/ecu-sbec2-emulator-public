@@ -142,6 +142,71 @@ for (const [name, rpm, throttle, map] of POINTS) {
   check('idle purr: clearer notes, less roughness', on > 1.3 * off, `${off.toFixed(1)} -> ${on.toFixed(1)}`);
 }
 
+// revs falling in neutral with fuel on: one strong ten-cylinder note, no silent gap, nothing added elsewhere
+{
+  const take = (fall, s) => {
+    const st = new Studio(new EngineSound({ ...VIPER, fall }, { seed: 21 })), n = RATE * 1.5 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+    for (let i = 0; i < n; i++) { st.e.set(s); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+    return L.map((v, i) => 0.5 * (v + R[i])).subarray(RATE * 0.7);
+  };
+  const s = { rpm: 2200, throttle: 0, map: 0.24, fuel: 1 }, f1 = 2200 / 60, on = take(1, s), off = take(0, s);
+  check('falling revs: one strong note', tone(on, 5 * f1) > 4 * Math.max(tone(on, 2.5 * f1), tone(on, 7.5 * f1)) && !bad(on), [2.5, 5, 7.5, 10].map((k) => tone(on, k * f1).toFixed(3)).join(' / '));
+  {
+    // The octave may ring; a lone tone two octaves up is a whine.
+    const slow = take(1, { ...s, rpm: 1700 }), g1 = 1700 / 60, near = [18.6, 19.1, 20.9, 21.4].map((k) => tone(slow, k * g1));
+    check('falling revs: octave but no whine', tone(on, 10 * f1) > 0.2 * tone(on, 5 * f1) && tone(slow, 20 * g1) < 0.05 * tone(slow, 5 * g1),
+      `octave ${(tone(on, 10 * f1) / tone(on, 5 * f1)).toFixed(2)}, two octaves up ${(tone(slow, 20 * g1) / tone(slow, 5 * g1)).toFixed(3)}, floor ${(Math.max(...near) / tone(slow, 5 * g1)).toFixed(3)}`);
+  }
+  check('falling revs: carry instead of going quiet', rms(on) > 1.25 * rms(off), `${rms(off).toFixed(3)} -> ${rms(on).toFixed(3)}`);
+  for (const [name, q] of [['idle', { rpm: 785, throttle: 0, map: 0.3, fuel: 1 }], ['cruise', { rpm: 2200, throttle: 0.15, map: 0.55, fuel: 1 }], ['full throttle', { rpm: 5000, throttle: 1, map: 0.97, fuel: 1 }]]) {
+    const a = take(1, q), b = take(0, q); check(`${name}: no falling note`, a.every((v, i) => v === b[i]));
+  }
+}
+
+// falling revs, against a recorded SRT: the note sits in the centre and the breath over it puffs with each firing
+{
+  const st = new Studio(new EngineSound(VIPER, { seed: 21 })), rpm = 2300, n = RATE * 3 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+  for (let i = 0; i < n; i++) { st.e.set({ rpm, throttle: 0, map: 0.24, fuel: 1 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+  const l = L.subarray(RATE), r = R.subarray(RATE); let lr = 0, ll = 0, rr = 0;
+  for (let i = 0; i < l.length; i++) { lr += l[i] * r[i]; ll += l[i] * l[i]; rr += r[i] * r[i]; }
+  check('falling revs: centred between the ears', lr / Math.sqrt(ll * rr) > 0.75, `left/right match ${(lr / Math.sqrt(ll * rr)).toFixed(2)}`);
+  // loudness of the band above 900 Hz, and how much of it beats at the firing rate
+  const env = new Float32Array(l.length); const z = [0, 0, 0, 0, 0, 0]; let mean = 0; const k = 1 - Math.exp(-2 * Math.PI * 1000 / RATE);
+  for (let i = 0; i < l.length; i++) { let x = l[i] + r[i]; for (let j = 0; j < 6; j++) { z[j] += k * (x - z[j]); x -= z[j]; } env[i] = Math.abs(x); mean += env[i] / l.length; }
+  const beat = tone(env, 5 * rpm / 60) / mean, off = tone(env, 5.7 * rpm / 60) / mean;
+  check('falling revs: breath puffs with each firing', beat > 0.12 && beat > 2 * off, `${beat.toFixed(2)}, off the beat ${off.toFixed(2)}`);
+}
+
+// two recorded cars keep a rough 150-400 Hz body under the note as it sinks; without it the note is a bare hum, heard as a whine
+{
+  const st = new Studio(new EngineSound(VIPER, { seed: 21 })), n = RATE * 2 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+  for (let i = 0; i < n; i++) { const t = i * block / RATE; st.e.set({ rpm: 2100 - 550 * t, throttle: 0, map: 0.24, fuel: 1 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+  const x = L.subarray(RATE * 0.8), all = rms(x); let low = 0, high = 0, e = 0; const k1 = 1 - Math.exp(-2 * Math.PI * 170 / RATE), k2 = 1 - Math.exp(-2 * Math.PI * 170 / RATE);
+  for (let i = 0; i < x.length; i++) { low += k1 * (x[i] - low); const y = x[i] - low; high += k2 * (y - high); e += (y - high) ** 2; }
+  check('falling revs: a rough body under the note, not a bare hum', Math.sqrt(e / x.length) > 0.41 * all, `${(Math.sqrt(e / x.length) / all).toFixed(2)} of the level lies above 170 Hz`);
+}
+
+// the level control used to turn the falling note up as it sank; a real one fades all the way down
+{
+  const st = new Studio(new EngineSound(VIPER, { seed: 21 })), n = RATE * 3.2 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+  const at = (t) => (t < 0.8 ? 800 : t < 1 ? 800 + 12500 * (t - 0.8) : Math.max(800, 3300 - 1200 * (t - 1)));
+  for (let i = 0; i < n; i++) { const t = i * block / RATE, up = t > 0.8 && t < 1; st.e.set({ rpm: at(t), throttle: up ? 0.5 : t < 0.8 ? 0.01 : 0, map: up ? 0.8 : 0.26, fuel: 1 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+  const lv = [2900, 2100, 1300].map((r) => { const c = (1 + (3300 - r) / 1200) * RATE | 0; return 20 * Math.log10(rms(L.subarray(c - RATE * 0.12, c + RATE * 0.12))); });
+  check('falling revs: fade steadily, no swell', lv[0] > lv[1] + 0.5 && lv[1] > lv[2] + 0.5 && lv[0] - lv[2] < 9, lv.map((v) => v.toFixed(1)).join(' / ') + ' dB at 2900 / 2100 / 1300 rpm');
+}
+
+// slowing down in gear on fuel cut: no thin, clean tones above 600 Hz standing over the air noise
+{
+  const st = new Studio(new EngineSound(VIPER, { seed: 21 })), n = RATE * 3 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+  for (let i = 0; i < n; i++) { st.e.set({ rpm: 2600, throttle: 0, map: 0.15, fuel: 0 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+  const x = L.subarray(RATE), f1 = 2600 / 60; let worst = 0, at = 0;
+  for (let k = 15; k <= 100; k += 2.5) {
+    const floor = [-0.9, -0.7, 0.7, 0.9].reduce((a, d) => a + tone(x, (k + d) * f1), 0) / 4, over = tone(x, k * f1) / Math.max(floor, 2e-5);
+    if (over > worst) { worst = over; at = k; }
+  }
+  check('decel in gear does not whine', worst < 12, `clearest high tone ${worst.toFixed(1)}x its surroundings, at ${(at * f1).toFixed(0)} Hz`);
+}
+
 // lifting off: quieter than full throttle but not silent, and only with the throttle shut
 {
   const take = (coast, before, after) => {

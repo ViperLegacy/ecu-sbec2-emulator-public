@@ -57,6 +57,12 @@ car.gasPedal = 1;
 }
 car.gasPedal = 0;
 drive(4000);
+{
+  let from = null, to = null;
+  car.gasPedal = 1; for (let i = 0; i < 400 && car.rpm < 3300; i++) drive(5); car.gasPedal = 0;
+  drive(4500, (t) => { if (car.throttle < 0.02 && car.rpm < 3000) from ??= t; if (from !== null && car.rpm < 900) to ??= t; });
+  check('revs fall from 3000 to idle in about two seconds', to - from > 1500 && to - from < 2300, `${to - from} ms`);
+}
 check('settles back to idle', Math.abs(car.rpm - m.engine().targetIdle) < 90, car.rpm.toFixed(0));
 
 console.log('drive');

@@ -47,6 +47,7 @@ export const VIPER = {
   idlePurr: 1,                           // evens out the idle into clear low notes, 0..1; 1 = matched to a recorded SRT idle
   runnerLen: 0.36, plenum: 9, ductLen: 0.40, crackle: 0.35,
   coast: 1,                              // rumble as the revs fall with the throttle shut and the fuel cut
+  fall: 1,                               // note of the falling revs with the throttle shut and fuel still on, matched to a recorded SRT
   howl: 1,                               // mid-range howl under throttle, matched to a recorded full-throttle pull
   exLevel: 1, inLevel: 0.22, mechLevel: 0.075, block: [780, 1750, 3300],
 };
@@ -154,6 +155,10 @@ export class EngineSound {
           .map(([g, f, q1, q2]) => ({ g, a: new Biquad('bandpass', f, q1, sr), b: new Biquad('bandpass', f, q2, sr) })),
         purrComb: new Delay(sr * 0.06), purr: new Biquad('bandpass', 104, 2, sr),
         coastComb: new Delay(sr * 0.03), coastHp: new OnePole(110, sr), coastBp: new Biquad('bandpass', 330, 0.7, sr),
+        fallComb: new Delay(sr * 0.03), fallEven: new Delay(sr * 0.03), fallBp: new Biquad('bandpass', 230, 0.7, sr), fallPeak: new OnePole(8, sr),
+        octHi: new Biquad('bandpass', 455, 3, sr), octLo: new Biquad('bandpass', 240, 3, sr),
+        fallHp: new OnePole(60, sr),
+        fallRng: new Rng(0x7A31D + b * 15485), fallLevel: new OnePole(12, sr), fallAir: new Biquad('bandpass', 320, 0.8, sr),
         comb: new Delay(sr * 0.03), roarRng: new Rng(0x3C6EF + b * 104729), roarLevel: new OnePole(12, sr), roar: new Biquad('bandpass', 560, 0.9, sr),
         howlLo: new Biquad('bandpass', 560 * (1 + 0.05 * b), 1.1, sr), howlHi: new Biquad('bandpass', 700 * (1 + 0.05 * b), 1.4, sr),
         bite: new Biquad('bandpass', 2000, 1.2, sr), biteLp: new Biquad('lowpass', 2600, 0.7, sr),
@@ -166,6 +171,9 @@ export class EngineSound {
       };
     });
     this.side = new Delay(sr * 0.002);
+    this.puffSide = 0;
+    this.shut = { rng: new Rng(0x19E37), grit: new Biquad('bandpass', 560, 0.8, sr), gritLp: new OnePole(650, sr), uneven: UNEVEN, body: [new Biquad('bandpass', 185, 2, sr), new Biquad('bandpass', 235, 2, sr)], bodyOct: new Biquad('bandpass', 205, 1.5, sr), beat: [new OnePole(30, sr), new OnePole(30, sr)], lp: [new OnePole(900, sr), new OnePole(900, sr)], wobble: [new OnePole(25, sr), new OnePole(25, sr)], delay: new Delay(sr * 0.01), pair: new Delay(sr * 0.03),
+      level: new OnePole(12, sr), air: new Biquad('bandpass', 300, 0.6, sr), peak: new OnePole(8, sr), puff: [0, 1].map(() => new Biquad('bandpass', 1000, 0.5, sr)), puffLp: [new OnePole(1800, sr), new OnePole(1800, sr)], puffSideLp: new OnePole(1260, sr) };
     this.duct = new Pipe(s.ductLen, this.Athr * 1.7, cIn, rhoIn, 7000, 0.97, 0, sr);
     this.ductTip = new OnePole(clamp(0.18 * cIn / Math.sqrt(this.Athr * 1.7 / PI), 500, 6000), sr);
     this.inNoise = new OnePole(3500, sr);
@@ -182,7 +190,7 @@ export class EngineSound {
     this.omega = 0; this.omegaTo = 0; this.thr = 0; this.mapTo = 1; this.fuel = 0; this.cranking = 0;
     this.theta = 0; this.pPlenum = PATM; this.open = 0.01; this.heat = 0.3; this.exFlow = 0; this.film = 0;
     this.tick = 0; this.phStart = 0; this.runnerFlow = 0; this.knock = 0;
-    this.idle = 0; this.idleTarget = 0; this.surge = 0; this.ripple = 0;
+    this.idle = 0; this.idleTarget = 0; this.fall = 0; this.fallTarget = 0; this.sinking = 0; this.climb = 0; this.free = 0; this.surge = 0; this.ripple = 0;
     this.pull = this.pullTarget = this.coast = this.coastTarget = 0;
     this.flowGain = 0.12; this.flowTarget = 0.12;
     this.gEx = this.gIn = this.gMech = 1;
@@ -203,6 +211,9 @@ export class EngineSound {
     this.pullTarget = open * open * (3 - 2 * open) * fuel * clamp((rpm - 900) / 700, 0, 1);
     // Closed throttle on fuel cut, above idle speed. The rev limiter cuts fuel with the throttle open, so it is not included.
     this.coastTarget = (1 - fuel) * clamp((0.15 - throttle) / 0.1, 0, 1) * clamp((rpm - 900) / 600, 0, 1);
+    // Closed throttle above idle with fuel still on: a neutral rev dropping back.
+    // While they are really dropping it carries on almost down to idle.
+    this.fallTarget = fuel * clamp((0.12 - throttle) / 0.1, 0, 1) * Math.max(clamp((rpm - 900) / 700, 0, 1), this.sinking * clamp((rpm - 760) / 220, 0, 1));
     this.flowTarget = pumping + (1 - pumping) * this.fuel * (0.3 + 0.7 * vacuum);
   }
   get rpm() { return this.omega * 60 / (2 * PI); }
@@ -229,6 +240,15 @@ export class EngineSound {
     this.omega += (this.omegaTo - this.omega) * dt * 90;            // the emulator reports every ~10 ms
     // Small flywheel speed fluctuations affect only the sound crank. The firing angles stay fixed.
     this.idle += (this.idleTarget - this.idle) * dt * 20;
+    const sink = clamp((this.omega - this.omegaTo) * 1.8, 0, 1);
+    this.sinking += (sink - this.sinking) * dt * (sink > this.sinking ? 10 : 4);                 // blends into the idle rather than switching
+    // Revs climbing faster than any gear allows (over about 4000 rpm/s): the engine is running free and hardly loaded, so it
+    // already has the voice of the falling revs, and the note runs over the top in one piece.
+    const rate = this.omega > 60 ? (this.omegaTo - this.omega) * 90 : 0; this.climb += ((rate < 2500 ? rate : 0) - this.climb) * dt * 40;
+    const loose = clamp((this.climb - 330) / 170, 0, 1) * clamp((560 - this.omega) / 130, 0, 1);
+    this.free += (loose - this.free) * dt * (loose > this.free ? 25 : 6);
+    if (this.free < 0.001) this.free = 0;
+    this.fall += (this.fallTarget - this.fall) * dt * 25;
     this.ripple += (this.surge - this.ripple) * dt * 32;
     const dTheta = this.omega * dt * (1 + this.idle * this.ripple);
     this.theta += dTheta * (180 / PI);
@@ -388,7 +408,7 @@ export class EngineSound {
 
   _exhaust() {
     const s = this.spec;
-    let L = 0, R = 0;
+    let L = 0, R = 0, shutSize = 0;
     // Leave some pumping noise on fuel cut. Ease into the cut over ~14 ms
     // so even a hard limiter transition does not step the waveform.
     this.coast += this.dt * 30 * (this.coastTarget - this.coast);
@@ -444,6 +464,8 @@ export class EngineSound {
         b.coastComb.write(even);
         rad += s.coast * this.coast * (0.1 * b.coastHp.hp(even) + 0.18 * b.coastBp.run(even));
       }
+      if (this.fall > 1e-4 || this.fallTarget > 0) rad += s.fall * this.fall * (this._falling(b, t.outF + back) - 0.85 * rad);
+      if (this.fall + this.coast + this.free > 1e-4 || this.fallTarget + this.coastTarget > 0) shutSize += Math.abs(t.outF + back);
       if (this.pull > 1e-4 || this.pullTarget > 0) rad += s.howl * this.pull * (this._howl(b, raw) - raw);
       if (k === 0) {
         // A little of a slightly longer path from one sill, varying with flow. More of it cancels the
@@ -455,7 +477,52 @@ export class EngineSound {
       t.send(fIn, back);
       L += rad * b.panL; R += rad * b.panR;
     }
+    if (shutSize > 0) {
+      const w = Math.min(1, this.fall + this.coast + 0.9 * this.free), mid = 0.5 * (L + R), side = 0.5 * (L - R), one = (1 + 0.2 * this.coast) * this._shut(mid, shutSize);
+      L += w * (one + 0.1 * side + this.puffSide - L); R += w * (one - 0.1 * side - this.puffSide - R);
+    }
     this.exL = L; this.exR = R;
+  }
+
+  // Throttle shut, in gear or neutral, or revving freely, both banks together, measured against a recorded SRT. The falling note sits in the
+  // centre: two wide banks out of step make it swim between the ears. The breath above it puffs with each firing instead
+  // of hissing steadily. The timing wanders slightly and the top rolls off with the revs, as clean, steady tones whine.
+  _shut(mid, size) {
+    const b = this.shut, rng = b.rng, w = this.omega;
+    const half = clamp(0.4 * PI / Math.max(w, 1), 0.001, 0.029) * this.sr;
+    const blend = 0.4 - 0.22 * this.coast;                          // on fuel cut keep more of each bank's own beat
+    b.pair.write(mid); const both = (1 - blend) * mid + blend * b.pair.read(half);
+    b.lp[0].a = b.lp[1].a = 1 - Math.exp(-2 * PI * clamp(w * 4, 330, 2400) * this.dt);
+    const wander = b.wobble[1].lp(b.wobble[0].lp(rng.bi())) * Math.sqrt(this.sr / 25);
+    const air = 0.12 * this.coast * b.air.run(rng.bi() * 0.5 * (size + b.level.lp(size)));
+    b.delay.write(both + air);
+    const note = b.lp[1].lp(b.lp[0].lp(b.delay.read(this.sr * clamp(0.003 + 0.0002 * wander, 0.0005, 0.008))));
+    const peak = 1.57 * b.peak.lp(Math.abs(note)) + 1e-9, push = Math.max(0, note) / peak, k = Math.min(1.08, w / 290);
+    const gust = (3.4 - 1.6 * this.coast) * peak * Math.pow(k, 2.2) * Math.pow(Math.min(push, 1.4), 1.5);
+    const n1 = rng.bi(), n2 = rng.bi();
+    // The pipes ring at a fixed pitch around 150-250 Hz, kept going by rough air and by the pulses, while the note sinks past.
+    const rough = 5 * peak * (0.45 + Math.min(push, 1.4)) * rng.bi();
+    const body = b.body[0].run(rough) + 0.8 * b.body[1].run(rough) + 0.7 * b.bodyOct.run(note * note / peak);
+    const odd = 0.4 * (1 - this.coast) * clamp((w - 120) / 80, 0.3, 1) * b.uneven[this.theta | 0];
+    const grit = 4 * (1 - this.coast) * b.gritLp.lp(b.grit.run(peak * (0.4 + Math.min(push, 1.2)) * (1 + odd) * rng.bi()));
+    const sway = 1 + odd + 0.2 * clamp(b.beat[1].lp(b.beat[0].lp(rng.bi())) * Math.sqrt(this.sr / 30), -2, 2);
+    this.puffSide = 0.2 * b.puffSideLp.lp(b.puff[1].run(gust * n2));
+    return sway * note + body + grit + b.puffLp[1].lp(b.puffLp[0].lp(b.puff[0].run(gust * n1)));
+  }
+
+  // One bank while the revs fall. Adding the outlet flow to itself half a bank firing (72 degrees) earlier leaves the
+  // single strong note of all ten cylinders. Squaring it adds the octave above and nothing higher: a rectifier also made a
+  // tone two octaves up, heard as a whine. The octave has opposite sign in the two banks so they do not cancel.
+  _falling(b, out) {
+    const half = clamp(0.4 * PI / Math.max(this.omega, 1), 0.001, 0.029) * this.sr;
+    const pair = 0.5 * (out + b.fallComb.read(half)), even = 0.3 * pair + 0.7 * b.fallEven.read(half);
+    b.fallComb.write(out); b.fallEven.write(even);
+    const size = Math.abs(out), rough = b.fallRng.bi() * 0.5 * (b.fallLevel.lp(size) + size), note = b.fallBp.run(even);
+    const peak = 1.57 * b.fallPeak.lp(Math.abs(note)) + 1e-9, sign = b === this.banks[1] ? -1 : 1;
+    // the octave comes and goes as it passes the pipe resonances
+    const bent = 1.4 * sign * clamp((this.omega - 90) / 130, 0.35, 1) * note * note / peak, octave = 0.1 * bent + b.octHi.run(bent) + 0.2 * b.octLo.run(bent);
+    const high = Math.min(1, 366 / Math.max(this.omega, 1));             // no surge when fuel returns at high revs
+    return 4.5 * high * high * (b.fallHp.hp(note + octave) + 0.4 * b.fallAir.run(rough));
   }
 
   // Full-throttle voice of one bank. Averaging each pulse with the one a bank firing (144 degrees) earlier keeps the firing
@@ -491,7 +558,9 @@ export class EngineSound {
 
   _mechanical() {
     const rng = this.rng, dt = this.dt;
-    const ex = this.knockHp.hp(this.knock) * 2.2e-4 + this.tickLp.lp(this.tick * (0.6 + rng.bi())) * 2;
+    // Evenly timed valve ticks ring the block as a steady high whistle once there is little combustion noise over them.
+    const quiet = 1 - 0.85 * Math.min(1, this.coast + 0.7 * this.fall);
+    const ex = quiet * (this.knockHp.hp(this.knock) * 2.2e-4 + this.tickLp.lp(this.tick * (0.6 + rng.bi())) * 2);
     const chatter = this.chatter.run(this.valveTick) + 0.93 * this.clack.run(this.valveTick);
     this.valveTick -= this.valveTick * dt * 2200;
     this.tick -= this.tick * dt * 2600;
@@ -509,6 +578,18 @@ export class EngineSound {
 
 // ---- microphone, space and level control --------------------------------------------------------------------------
 const TAPS = 47;
+// No two cylinders are quite alike: a fixed pattern around the 720 degree cycle, a value per degree. It surrounds the falling
+// note with the fainter notes half an engine order apart that recorded cars have.
+const UNEVEN = Float64Array.from({ length: 721 }, (_, d) => [0.5, 0.9, 1, 0.8, 0.9, 0.6].reduce((a, g, m) => a + g * Math.sin((m + 1) * d * PI / 360 + 2.4 * m * m), 0) / 1.4);
+
+// Loudness of the falling note by engine speed (rpm, gain): it fades steadily instead of swelling as the level control recovers.
+const FADE = [[900, 1.95], [1150, 1.31], [1400, 1.04], [1700, 1.08], [2000, 1.28], [2300, 1.58], [2650, 1.49], [3050, 1.9], [3500, 2.4], [4000, 2.7], [4500, 2.4], [5000, 1.8], [5500, 2.4]];
+function fade(rpm) {
+  if (rpm <= FADE[0][0]) return FADE[0][1];
+  for (let i = 1; i < FADE.length; i++) if (rpm < FADE[i][0]) { const [a, x] = FADE[i - 1], [b, y] = FADE[i]; return x + (y - x) * (rpm - a) / (b - a); }
+  return FADE[FADE.length - 1][1];
+}
+
 export class Studio {
   constructor(engine) {
     this.e = engine; this.mic = 'outside'; this.cabinMix = 0; this.fade = 0; this.fadeTo = 1;
@@ -559,6 +640,8 @@ export class Studio {
       for (let i = 0; i < 4; i++) sum += (f[i] = this.fdLp[i].lp(this.fdn[i].read(this.fl[i])) * 0.80);
       for (let i = 0; i < 4; i++) this.fdn[i].write((i & 1 ? R : L) * 0.5 + f[i] - 0.5 * sum);
       L += wet * (f[0] + f[2] - f[3]) * 1.4; R += wet * (f[1] + f[3] - f[2]) * 1.4;
+      const shut = Math.min(1, e.fall + e.coast + e.free);
+      if (shut > 0) { const half = 0.35 * shut * (L - R); L -= half; R += half; }   // the echo must not spread the falling note again
       L = this.dc[0].hp(L); R = this.dc[1].hp(R);
       // a recorder's level control: idle stays audible, full throttle does not clip
       const pk = 0.5 * (L * L + R * R);
@@ -567,7 +650,7 @@ export class Studio {
       this.gain += 0.002 * ((g < 1.6 ? g : 1.6) - this.gain);
       this.fade += (this.fadeTo - this.fade) * 0.00055;
       // Reach silence before the worklet suspends at 1 rad/s.
-      const k = this.gain * this.fade * this.fade * 1.15 * clamp((e.omega - 1) / 12, 0, 1);
+      const k = this.gain * this.fade * this.fade * 1.15 * (1 + Math.min(1, e.fall + e.free) * (1 - Math.min(1, e.coast)) * (fade(e.omega * 9.5493) - 1)) * clamp((e.omega - 1) / 12, 0, 1);
       outL[n] = limit(L * k); outR[n] = limit(R * k);
     }
   }
