@@ -155,6 +155,7 @@ export class EngineSound {
         reflection: new Delay(sr * 0.005), loss: new OnePole(950, sr),
         rasp: new Biquad('bandpass', 790 + b * 70, 5, sr),
         pulse: 0, shell: new Biquad('bandpass', 138, 1.18, sr), edge: new OnePole(1550, sr),
+        crackHp: new OnePole(250, sr), crack: new Biquad('bandpass', 500, 0.8, sr), crackLp: new Biquad('lowpass', 1800, 0.7, sr),
         fuel: 0, popEnv: 0, popTail: 0, popAmp: 0, popRise: 0, popTau: 0.002,
         panL: Math.cos((pan + 1) * PI / 4), panR: Math.sin((pan + 1) * PI / 4),
       };
@@ -403,9 +404,9 @@ export class EngineSound {
       const noise = this.rng.bi();
       let nz = b.n1.lp(noise); nz -= b.n2.lp(nz);
       b.pulse -= b.pulse * this.dt * (1050 - 440 * this.idle);
-      // Afterfire excites the sill directly even when fuel cut quiets the pipe outlet.
-      const edge = b.edge.lp(b.pulse * (1 + (1.8 - 1.1 * this.idle) * nz) + 8500 * pop);
-      const ring = b.shell.run(edge) + 0.29 * edge + 1300 * pop;
+      // Afterfire is a short crack around 500 Hz of its own. It must not ring the low body resonance: that made thumps.
+      const edge = b.edge.lp(b.pulse * (1 + (1.8 - 1.1 * this.idle) * nz));
+      const ring = b.shell.run(edge) + 0.29 * edge + 10000 * b.crackLp.run(b.crack.run(b.crackHp.hp(pop)));
       const raw = ring + this.flowGain * b.air.lp(t.outF + back + nz * Math.abs(t.outF - back) * 0.022 * this.spec.exNoise);
       // Average several pulses to sustain turbulent flow between firings.
       // The low pipe modes linger, while each attack excites a shorter rasp.
@@ -456,7 +457,7 @@ export class EngineSound {
     b.fuel -= b.fuel * dt * 1.6;
     if (b.popEnv < 0.02) {
       const unit = this.Vd * 1.2, f = b.fuel / unit;
-      if (f > 0.15 && this.heat > 0.36 && this.spec.crackle > 0 && rng.uni() < dt * Math.min(f, 4) * 5 * (0.15 + this.spec.crackle)) {
+      if (f > 0.15 && this.heat > 0.36 && this.spec.crackle > 0 && rng.uni() < dt * Math.min(f, 4) * 0.35 * (0.15 + this.spec.crackle)) {
         b.popAmp = Math.min(f, 4) * (0.25 + rng.uni()) * unit * 850;
         b.popEnv = b.popTail = 1; b.popRise = 0; b.popTau = 0.0010 + 0.0022 * rng.uni();
         b.fuel *= 0.24;

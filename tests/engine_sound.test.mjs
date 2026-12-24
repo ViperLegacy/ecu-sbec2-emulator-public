@@ -130,6 +130,21 @@ for (const [name, rpm, throttle, map] of POINTS) {
   }
 }
 
+// an exhaust pop on its own (engine stopped): a crack, not a bass thump
+{
+  const run = (pop) => {
+    const e = new EngineSound(undefined, { seed: 3 }), b = e.banks[0], y = new Float32Array(RATE / 5);
+    for (let i = 0; i < y.length; i++) {
+      if (pop && i === y.length / 2) { b.popAmp = 0.3; b.popEnv = b.popTail = 1; b.popRise = 0; b.popTau = 0.002; }
+      e.step(); y[i] = e.exL; e.step();
+    }
+    return y;
+  };
+  const quiet = run(false), x = run(true).map((v, i) => v - quiet[i]);
+  const at = (f) => tone(x, f), low = Math.max(at(60), at(100), at(140)), mid = Math.max(at(450), at(600), at(750));
+  check('a pop cracks instead of thumping', mid > low, `mid/low ${(mid / low).toFixed(1)}`);
+}
+
 const w = process.argv.indexOf('--wav');
 if (w > 0) {
   const n = all.reduce((s, [L]) => s + L.length, 0), b = Buffer.alloc(44 + n * 4);
