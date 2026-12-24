@@ -119,5 +119,36 @@ car.start(m);
 drive(4000);
 check('restarts', car.running, car.rpm.toFixed(0));
 
+console.log('3.44 final drive');
+{
+  const run = (final) => {                                      // full-throttle launch, shifting at 5700
+    const m = new ViperMachine(), car = new Vehicle(), out = { firstTop: 0 };
+    if (final) check(`${final} fits`, car.setFinal(final) === 'ok');
+    const go = (ms, each) => { for (let t = 0; t < ms; t += 5) { car.step(m, 5); m.run(5); each && each(); } };
+    m.run(500); car.start(m); go(4000); car.shiftBy(1); go(500);
+    out.kept = car.final;
+    const t0 = m.ms; car.gasPedal = 1;
+    go(6500, () => {
+      if (car.gear === 1 && !car.shift) out.firstTop = car.mph;
+      if (car.gear < 4 && !car.shift && car.rpm > 5700) car.shiftBy(1);
+      if (!out.t60 && car.mph >= 60) out.t60 = (m.ms - t0) / 1000;
+      if (!out.t30 && car.mph >= 30) out.t30 = (m.ms - t0) / 1000;
+    });
+    out.car = car; out.go = go; out.faults = m.faults.length + m.storedCodes().length;
+    return out;
+  };
+  const stock = run(0), short = run(3.44);
+  check('stock is 3.07 and starting the engine keeps the fitted ratio', stock.kept === 3.07 && short.kept === 3.44);
+  check('first gear runs out about 11 % sooner', Math.abs(short.firstTop / stock.firstTop - 3.07 / 3.44) < 0.02, `${stock.firstTop.toFixed(1)} -> ${short.firstTop.toFixed(1)} mph`);
+  check('it pulls harder', short.t30 < stock.t30, `0-30 ${stock.t30.toFixed(2)} -> ${short.t30.toFixed(2)} s, 0-60 ${stock.t60.toFixed(2)} -> ${short.t60.toFixed(2)} s`);
+  check('no faults or codes with 3.44', short.faults === 0);
+  const car = stock.car;
+  car.gasPedal = 0.2; while (car.gear < 5) { car.shiftBy(1); stock.go(700); }
+  const v = car.mph, r = car.rpm;
+  check('swaps on the move: revs rise, speed holds', car.setFinal(3.44) === 'ok' && (stock.go(300), Math.abs(car.rpm / r - 3.44 / 3.07) < 0.03) && Math.abs(car.mph - v) < 2, `${r.toFixed(0)} -> ${car.rpm.toFixed(0)} rpm at ${car.mph.toFixed(0)} mph`);
+  car.setFinal(3.07); car.gear = 1; car.v = 24;
+  check('a swap that would over-rev, or an unknown ratio, is refused', car.setFinal(3.44) === 'overrev' && car.setFinal(9) === 'unknown' && car.final === 3.07, `${car.gearRpm(1).toFixed(0)} rpm in first`);
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

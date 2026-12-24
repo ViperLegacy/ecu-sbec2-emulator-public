@@ -312,6 +312,7 @@ table.watch tr.chg td { background: var(--chg); }
 .drive-cyl { position: absolute; left: 0; top: 0; pointer-events: none; font: 700 12px/18px var(--mono); min-width: 18px; text-align: center; border-radius: 9px; color: #fff; }
 .drive-cyl.away { visibility: hidden; }
 .drive-view { position: absolute; right: 8px; top: 8px; min-height: 26px; }
+.drive-axle { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; align-items: center; font-size: 12px; } .drive-axle select { min-height: 26px; }
 .drive-cyl.lit { background: #ff8a2b; color: #1a0d02; }
 .drive-slow { position: absolute; left: 10px; bottom: 7px; font-size: 11px; color: #8b97a6; pointer-events: none; }
 .drive-nogl { padding: 16px; }

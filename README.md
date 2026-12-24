@@ -1,5 +1,5 @@
 > Live: https://sbec2-emulator.viperecu.com/  
-> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, 1265156) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
+> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, d98544e) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
 
 # 68HC11 emulator (SBEC2 board model)
 
@@ -57,7 +57,7 @@ for f in tests/*.mjs tests/review/*.mjs; do node $f; done
 | machine.test.mjs | 97 passed |
 | gui_smoke.test.mjs | 56 passed |
 | gui_review.test.mjs | 15 passed |
-| vehicle.test.mjs | 26 passed (2026-12-23) |
+| vehicle.test.mjs | 33 passed (2026-12-23) |
 | engine_sound.test.mjs | 32 passed (2026-12-23) |
 | review/*.mjs | 266 passed in 10 files (`util.mjs` holds helpers only) |
 
@@ -112,7 +112,7 @@ The API reference is the header comment of `machine/viper_machine.js`.
 The GUI runs the machine on the main thread. The sidebar switches workspaces while keeping scenario controls
 and engine telemetry visible. Related views within a workspace have their own tabs.
 
-- **Drive:** gas, brake and gear up/down (buttons, or W S E Q / arrow keys), an animated V10 and its sound.
+- **Drive:** gas, brake and gear up/down (buttons, or W S E Q / arrow keys), an animated V10 and its sound. "Rear axle" switches the final drive between 3.07 (stock) and 3.44.
   `machine/vehicle.js` models the engine, automatic clutch, T56 gearbox and car, and sets crank speed, road speed,
   MAP and TPS while it is active; a scenario or key cycle takes them back. The engine makes torque only on injector
   events the firmware issues, so starting, the 6200 rpm limiter and the overrun fuel cut are the firmware's. Idle holds

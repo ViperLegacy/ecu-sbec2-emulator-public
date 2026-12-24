@@ -12,7 +12,7 @@ const KEYS = { w: 'gas', arrowup: 'gas', s: 'brake', arrowdown: 'brake', e: 'up'
 export function createDrivePanel(app) {
   const car = app.vehicle, sound = new Sound();
   let prefs = {}; try { prefs = JSON.parse(store.get(LS) || '{}'); } catch { /* defaults */ }
-  const save = () => store.set(LS, JSON.stringify({ sound: soundOn, volume: sound.volume, mic: sound.mic, solid: engine ? !engine.seeThrough : undefined }));
+  const save = () => store.set(LS, JSON.stringify({ sound: soundOn, volume: sound.volume, mic: sound.mic, solid: engine ? !engine.seeThrough : undefined, final: car.final }));
   let soundOn = prefs.sound !== false;
   if (prefs.volume >= 0 && prefs.volume <= 1) sound.volume = prefs.volume;
   if (prefs.mic === 'cabin') sound.mic = 'cabin';
@@ -28,6 +28,13 @@ export function createDrivePanel(app) {
   const viewBtn = h('button.sm.drive-view', { type: 'button', 'aria-pressed': 'true', on: { click: () => { engine.seeThrough = !engine.seeThrough; save(); syncView(); } } }, 'See-through');
   const syncView = () => { viewBtn.setAttribute('aria-pressed', String(engine.seeThrough)); setClass(viewBtn, 'on', engine.seeThrough); };
   if (engine) { if (prefs.solid) engine.seeThrough = false; stage.append(viewBtn); syncView(); }
+
+  const axle = h('select', { on: { change: () => {
+    if (car.setFinal(Number(axle.value)) === 'overrev') app.flash(`too fast for ${axle.value} gears here (over ${CAR.redline} rpm)`);
+    axle.value = String(car.final); save(); axle.blur();                     // give the driving keys back
+  } } }, CAR.finals.map((r) => h('option', { value: String(r) }, r === CAR.final ? `${r} stock` : String(r))));
+  car.setFinal(prefs.final); axle.value = String(car.final);
+  stage.append(h('label.drive-axle', { title: 'Final drive ratio. A higher number pulls harder and revs higher at the same speed.' }, 'Rear axle', axle));
 
   let drag = null;
   canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });

@@ -5,7 +5,8 @@
 //
 // Everything here is a MODEL (GUESS unless noted), not a measurement of a car:
 //   engine      8.0 L V10, shaped to the published 1995 figures (about 400 hp at 4600 rpm, 465 lb-ft at 3600 rpm)
-//   gearbox     T56 ratios 2.66 1.78 1.30 1.00 0.74 0.50, final drive 3.07 (published)
+//   gearbox     T56 ratios 2.66 1.78 1.30 1.00 0.74 0.50, final drive 3.07 (published); 3.44 is a common swap, chosen with setFinal().
+//               The speed signal is always the true road speed, as if the sensor was corrected for the swap
 //   idle        an ideal idle valve that holds the firmware's own target idle speed ($E7:$E8). The firmware's stepper
 //               commands are not used: the airflow per step is not known.
 //   driver      automatic clutch, and an automatic lift / rev-match during shifts
@@ -17,7 +18,8 @@ const toward = (now, to, maxStep) => now + clamp(to - now, -maxStep, maxStep);
 
 export const CAR = {
   ratios: [0, 2.66, 1.78, 1.30, 1.00, 0.74, 0.50],
-  final: 3.07,
+  final: 3.07,                 // stock
+  finals: [3.07, 3.44],
   wheelRadius: 0.325,          // m, 335/35ZR17 under load
   mass: 1650,                  // kg with driver
   dragArea: 0.95,              // Cd x A, m2
@@ -53,6 +55,7 @@ export class Vehicle {
     this.active = false;       // true while the plant owns the crank, speed, MAP and TPS inputs
     this.gasPedal = 0;         // driver targets, 0..1
     this.brakePedal = 0;
+    this.final = CAR.final;    // fitted final drive; kept across reset()
     this.reset();
   }
 
@@ -95,7 +98,16 @@ export class Vehicle {
   get rpm() { return this.omega * RPM; }
   get mph() { return this.v / 0.44704; }
   get running() { return this.rpm > 400 && this.starter <= 0; }
-  gearRpm(g) { return this.v / CAR.wheelRadius * CAR.ratios[g] * CAR.final * RPM; }
+  gearRpm(g) { return this.v / CAR.wheelRadius * CAR.ratios[g] * this.final * RPM; }
+
+  /** Fit another final drive, even on the move. Returns 'ok', 'unknown' or 'overrev' (too fast for it in this gear). */
+  setFinal(ratio) {
+    if (!CAR.finals.includes(ratio)) return 'unknown';
+    const g = this.shift ? this.shift.to : this.gear;
+    if (ratio > this.final && g && this.gearRpm(g) * ratio / this.final > CAR.redline) return 'overrev';
+    this.final = ratio;
+    return 'ok';
+  }
 
   /** Move the lever one gear. Returns 'ok', 'end' (no such gear) or 'overrev'. */
   shiftBy(dir) {
@@ -189,7 +201,7 @@ export class Vehicle {
 
     // Automatic clutch: opens for shifts and below idle, slips to pull away
     let engage = 0;
-    const g = this.gear, k = g ? c.ratios[g] * c.final / c.wheelRadius : 0;       // crank rad per metre
+    const g = this.gear, k = g ? c.ratios[g] * this.final / c.wheelRadius : 0;       // crank rad per metre
     if (g && !this.shift) {
       const shaft = this.v * k * RPM;
       if (shaft < idle * 1.12) this.launching = true;
