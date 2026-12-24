@@ -110,7 +110,7 @@ for (const [name, rpm, throttle, map] of POINTS) {
     });
     return { rpm: 5800 - 1400 * t, throttle: 0, map: 0.16, fuel: 0 };
   });
-  check('hot overrun pops and settles below cruise level', pops > 0 && coast.every(x => !bad(x) && rms(x.subarray(RATE)) < rms(light)), pops + ' pops');
+  check('hot overrun pops and settles below cruise level', pops > 0 && coast.every(x => !bad(x) && rms(x.subarray(RATE)) < rms(light)), `${pops} pops, ${coast.map((x) => rms(x.subarray(RATE)).toFixed(3)).join('/')} against ${rms(light).toFixed(3)}`);
 }
 
 // full-throttle howl: lifts 400-800 Hz under load and leaves everything else alone
@@ -128,6 +128,20 @@ for (const [name, rpm, throttle, map] of POINTS) {
   for (const [name, s] of [['idle', { rpm: 785, throttle: 0, map: 0.3, fuel: 1 }], ['cruise', { rpm: 2200, throttle: 0.15, map: 0.55, fuel: 1 }], ['overrun', { rpm: 4500, throttle: 0, map: 0.2, fuel: 0 }]]) {
     const a = take(1, s), b = take(0, s); check(`${name}: no howl`, a.every((v, i) => v === b[i]));
   }
+}
+
+// lifting off: quieter than full throttle but not silent, and only with the throttle shut
+{
+  const take = (coast, before, after) => {
+    const st = new Studio(new EngineSound({ ...VIPER, coast }, { seed: 21 })), n = RATE * 1.4 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
+    for (let i = 0; i < n; i++) { st.e.set(i * block < RATE * 0.8 ? before : after); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+    return L;
+  };
+  const wot = { rpm: 5500, throttle: 1, map: 0.95, fuel: 1 }, lift = { rpm: 5000, throttle: 0, map: 0.22, fuel: 0 };
+  const L = take(1, wot, lift), drop = 20 * Math.log10(rms(L.subarray(RATE * 0.4, RATE * 0.8)) / rms(L.subarray(RATE * 0.95 | 0, RATE * 1.3 | 0)));
+  check('lifting off drops 8-16 dB', drop > 8 && drop < 16 && !bad(L), `${drop.toFixed(1)} dB`);
+  const cut = { ...wot, fuel: 0 }, a = take(1, wot, cut), b = take(0, wot, cut);
+  check('the rev limiter cut is not a lift', a.every((v, i) => v === b[i]));
 }
 
 // an exhaust pop on its own (engine stopped): a crack, not a bass thump

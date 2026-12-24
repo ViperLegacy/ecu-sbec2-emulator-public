@@ -44,6 +44,7 @@ export const VIPER = {
   steep: 0.52, exNoise: 0.48, airHz: 3900,
   idleAir: 1.7,                          // rush of air at idle; 1 = level measured in a recording, raised by ear
   runnerLen: 0.36, plenum: 9, ductLen: 0.40, crackle: 0.35,
+  coast: 1,                              // rumble as the revs fall with the throttle shut and the fuel cut
   howl: 1,                               // mid-range howl under throttle, matched to a recorded full-throttle pull
   exLevel: 1, inLevel: 0.22, mechLevel: 0.075, block: [780, 1750, 3300],
 };
@@ -149,6 +150,7 @@ export class EngineSound {
         airRng: new Rng(0x2545F + b * 7919),
         rush: [[58, 201 * (1 + 0.04 * b), 3.87, 3.87], [45, 305 * (1 + 0.04 * b), 6, 6], [8, 880, 1.2, 1.6]]
           .map(([g, f, q1, q2]) => ({ g, a: new Biquad('bandpass', f, q1, sr), b: new Biquad('bandpass', f, q2, sr) })),
+        coastComb: new Delay(sr * 0.03), coastHp: new OnePole(110, sr), coastBp: new Biquad('bandpass', 330, 0.7, sr),
         comb: new Delay(sr * 0.03), roarRng: new Rng(0x3C6EF + b * 104729), roarLevel: new OnePole(12, sr), roar: new Biquad('bandpass', 560, 0.9, sr),
         howlLo: new Biquad('bandpass', 560 * (1 + 0.05 * b), 1.1, sr), howlHi: new Biquad('bandpass', 700 * (1 + 0.05 * b), 1.4, sr),
         bite: new Biquad('bandpass', 2000, 1.2, sr), biteLp: new Biquad('lowpass', 2600, 0.7, sr),
@@ -178,7 +180,7 @@ export class EngineSound {
     this.theta = 0; this.pPlenum = PATM; this.open = 0.01; this.heat = 0.3; this.exFlow = 0; this.film = 0;
     this.tick = 0; this.phStart = 0; this.runnerFlow = 0; this.knock = 0;
     this.idle = 0; this.idleTarget = 0; this.surge = 0; this.ripple = 0;
-    this.pull = this.pullTarget = 0;
+    this.pull = this.pullTarget = this.coast = this.coastTarget = 0;
     this.flowGain = 0.12; this.flowTarget = 0.12;
     this.gEx = this.gIn = this.gMech = 1;
     this.exL = this.exR = this.intake = this.mech = 0;
@@ -196,6 +198,8 @@ export class EngineSound {
     // How hard the engine is pulling. Zero below 20 % throttle and on fuel cut, so idle, cruise and overrun have no howl.
     const open = clamp((throttle - 0.2) / 0.5, 0, 1);
     this.pullTarget = open * open * (3 - 2 * open) * fuel * clamp((rpm - 900) / 700, 0, 1);
+    // Closed throttle on fuel cut, above idle speed. The rev limiter cuts fuel with the throttle open, so it is not included.
+    this.coastTarget = (1 - fuel) * clamp((0.15 - throttle) / 0.1, 0, 1) * clamp((rpm - 900) / 600, 0, 1);
     this.flowTarget = pumping + (1 - pumping) * this.fuel * (0.3 + 0.7 * vacuum);
   }
   get rpm() { return this.omega * 60 / (2 * PI); }
@@ -203,7 +207,7 @@ export class EngineSound {
   // Hold full throttle at 70 % of the redline for a moment and set every source to the same level, so exLevel,
   // inLevel and mechLevel are true proportions.
   _calibrate() {
-    const t = new EngineSound({ ...this.spec, exLevel: 1, inLevel: 1, mechLevel: 1, howl: 0 }, { oversample: this.over, calibrate: false });
+    const t = new EngineSound({ ...this.spec, exLevel: 1, inLevel: 1, mechLevel: 1, howl: 0, coast: 0 }, { oversample: this.over, calibrate: false });
     t.set({ rpm: this.spec.redline * 0.7, throttle: 1, map: 0.98, fuel: 1 }); t.omega = t.omegaTo; t.heat = 1;
     const hp = [35, 35, 35].map((f) => new OnePole(f, t.sr));
     let e = 0, i = 0, m = 0, k = 0;
@@ -384,6 +388,7 @@ export class EngineSound {
     let L = 0, R = 0;
     // Leave some pumping noise on fuel cut. Ease into the cut over ~14 ms
     // so even a hard limiter transition does not step the waveform.
+    this.coast += this.dt * 30 * (this.coastTarget - this.coast);
     this.pull += this.dt * 60 * (this.pullTarget - this.pull);
     this.flowGain += this.dt * 72 * (this.flowTarget - this.flowGain);
     this.exFlow -= this.exFlow * this.dt * 6;
@@ -425,6 +430,13 @@ export class EngineSound {
       for (let i = 0; i < 3; i++) { const h = b.rush[i]; air += h.b.run(h.a.run(h.g * s.idleAir * wind)); }
       const body = air + sill - b.drone.run(sill) - b.boxy.run(sill);
       let rad = raw + this.idle * (b.idleAir.run(1.37 * body / (1 + Math.abs(body) * 0.0011)) - 0.99 * raw);
+      if (this.coast > 1e-4 || this.coastTarget > 0) {
+        // The pistons still pump air through the open pipes: the outlet flow, evened out from one bank firing to the next.
+        const out = t.outF + back, period = clamp(0.8 * PI / Math.max(this.omega, 1), 0.002, 0.029);
+        const even = 0.6 * out * (1 + 0.02 * nz * Math.sign(out)) + 0.4 * b.coastComb.read(this.sr * period);
+        b.coastComb.write(even);
+        rad += s.coast * this.coast * (0.1 * b.coastHp.hp(even) + 0.18 * b.coastBp.run(even));
+      }
       if (this.pull > 1e-4 || this.pullTarget > 0) rad += s.howl * this.pull * (this._howl(b, raw) - raw);
       if (k === 0) {
         // A little of a slightly longer path from one sill, varying with flow. More of it cancels the
@@ -457,7 +469,7 @@ export class EngineSound {
     b.fuel -= b.fuel * dt * 1.6;
     if (b.popEnv < 0.02) {
       const unit = this.Vd * 1.2, f = b.fuel / unit;
-      if (f > 0.15 && this.heat > 0.36 && this.spec.crackle > 0 && rng.uni() < dt * Math.min(f, 4) * 0.35 * (0.15 + this.spec.crackle)) {
+      if (f > 0.15 && this.heat > 0.36 && this.spec.crackle > 0 && rng.uni() < dt * Math.min(f, 4) * 0.1 * (0.15 + this.spec.crackle)) {
         b.popAmp = Math.min(f, 4) * (0.25 + rng.uni()) * unit * 850;
         b.popEnv = b.popTail = 1; b.popRise = 0; b.popTau = 0.0010 + 0.0022 * rng.uni();
         b.fuel *= 0.24;
