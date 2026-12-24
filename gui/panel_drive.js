@@ -139,6 +139,7 @@ export function createDrivePanel(app) {
     return {
       rpm, throttle: Math.max(0, Math.min(1, (m.inputs.tpsCounts - 0x30) / 0xB0)), map: (8 + 0.38 * m.inputs.mapCounts) / CAR.baroKpa,
       fuel: car.active ? car.fuel : rpm > 400 && m.inputs.key && !(cut.revLimit || cut.speedLimit || cut.decel) ? 1 : 0,
+      gear: car.active ? car.gear : 0, shifting: !!(car.active && car.shift?.from && car.shift.to),
       cranking: car.active && car.starter > 0 && rpm > 5,
     };
   }

@@ -20,7 +20,7 @@ export class Sound {
   }
   setVolume(v) { this.volume = v; this.gain?.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); }
   setMic(mic) { this.mic = mic; this.node?.port.postMessage({ mic }); }
-  /** state: {rpm, throttle, map, fuel, cranking}; audible false fades out. */
+  /** state: {rpm, throttle, map, fuel, cranking, gear, shifting}; audible false fades out. */
   update(state, audible) {
     if (this.state !== 'on') return;
     const fade = audible ? 1 : 0;

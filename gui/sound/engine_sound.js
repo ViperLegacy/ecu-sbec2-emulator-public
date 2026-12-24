@@ -134,7 +134,8 @@ export class EngineSound {
 
     const cEx = 575, rhoEx = 0.40, cIn = 345, rhoIn = 1.19, Sh = PI * s.headerDia ** 2 / 4;
     this.cyls = FIRING.map((f, i) => ({
-      fire: f.deg, bank: f.bank, V: this.tV[0], P: PATM, T: 400, m: PATM * this.tV[0] / (RGAS * 400), mf: 0, back: 0,
+      fire: f.deg, bank: f.bank, arm: (f.cyl - 5) / 4,
+      V: this.tV[0], P: PATM, T: 400, m: PATM * this.tV[0] / (RGAS * 400), mf: 0, back: 0,
       Q: 0, xb: 0, burnStart: 0, burnDur: 50, burning: false, Ux: 0, lastPh: 0, trim: 1 + 0.012 * rng.bi(),
       runner: new Pipe(s.runnerLen * (1 + 0.008 * rng.bi()), 0.28 * area * s.breath, cIn, rhoIn, 6500, 1, 0, sr),
       header: new Pipe(s.headerLen[i % s.headerLen.length], Sh, cEx * 1.06, rhoEx, 14000, 0.985, s.steep, sr),
@@ -170,9 +171,32 @@ export class EngineSound {
         panL: Math.cos((pan + 1) * PI / 4), panR: Math.sin((pan + 1) * PI / 4),
       };
     });
+    this.drive = this.driveTarget = this.shiftMix = this.shiftTarget = 0;
+    // Loaded side pipe and block. Use a separate noise stream so driving
+    // never changes the timing or strength of subsequent idle firings.
+    this.driveRng = new Rng(0xCB51F);
+    this.rush = new Biquad('bandpass', 118, 0.76, sr);
+    this.rushLp = new OnePole(490, sr);
+    this.throat = new Biquad('bandpass', 460, 2.2, sr);
+    this.shiftBody = new Biquad('lowpass', 230, 0.8, sr);
+    this.rockPulse = this.drivePulse = 0;
+    this.blockLow = new Biquad('bandpass', 125, 1.35, sr);
+    this.sill = new Biquad('bandpass', 174, 1.12, sr);
+    this.sillLow = new Biquad('lowpass', 265, 0.85, sr);
     this.side = new Delay(sr * 0.002);
     this.puffSide = 0;
-    this.shut = { rng: new Rng(0x19E37), grit: new Biquad('bandpass', 560, 0.8, sr), gritLp: new OnePole(650, sr), uneven: UNEVEN, body: [new Biquad('bandpass', 185, 2, sr), new Biquad('bandpass', 235, 2, sr)], bodyOct: new Biquad('bandpass', 205, 1.5, sr), beat: [new OnePole(30, sr), new OnePole(30, sr)], lp: [new OnePole(900, sr), new OnePole(900, sr)], wobble: [new OnePole(25, sr), new OnePole(25, sr)], delay: new Delay(sr * 0.01), pair: new Delay(sr * 0.03),
+    this.bankBeat = new Delay(sr * 0.03);
+    this.bankLow = new Biquad('lowpass', 145, 0.75, sr);
+    this.bankPeak = new OnePole(9, sr);
+    this.lowNote = 0;
+    this.shut = {
+      bark: new Biquad('bandpass', 445, 2.3, sr), edge: new Biquad('bandpass', 1450, 1.25, sr),
+      revolution: new Delay(sr * 0.045),
+      quarter: new Delay(sr * 0.008), amp: new OnePole(24, sr), rng: new Rng(0x19E37),
+      grit: new Biquad('bandpass', 560, 0.8, sr), gritLp: new OnePole(650, sr), uneven: UNEVEN,
+      body: [new Biquad('bandpass', 185, 2, sr), new Biquad('bandpass', 235, 2, sr)], bodyOct: new Biquad('bandpass', 205, 1.5, sr),
+      beat: [new OnePole(30, sr), new OnePole(30, sr)], lp: [new OnePole(900, sr), new OnePole(900, sr)],
+      wobble: [new OnePole(25, sr), new OnePole(25, sr)], delay: new Delay(sr * 0.01), pair: new Delay(sr * 0.03),
       level: new OnePole(12, sr), air: new Biquad('bandpass', 300, 0.6, sr), peak: new OnePole(8, sr), puff: [0, 1].map(() => new Biquad('bandpass', 1000, 0.5, sr)), puffLp: [new OnePole(1800, sr), new OnePole(1800, sr)], puffSideLp: new OnePole(1260, sr) };
     this.duct = new Pipe(s.ductLen, this.Athr * 1.7, cIn, rhoIn, 7000, 0.97, 0, sr);
     this.ductTip = new OnePole(clamp(0.18 * cIn / Math.sqrt(this.Athr * 1.7 / PI), 500, 6000), sr);
@@ -198,9 +222,12 @@ export class EngineSound {
     if (calibrate) this._calibrate();
   }
 
-  /** rpm; throttle 0..1; map = manifold pressure / ambient; fuel = share of cylinders getting fuel; cranking 0/1. */
-  set({ rpm, throttle, map, fuel, cranking }) {
-    this.omegaTo = rpm * 2 * PI / 60; this.thr = throttle; this.mapTo = clamp(map, 0.15, 0.99); this.fuel = fuel; this.cranking = cranking ? 1 : 0;
+  /** rpm; throttle 0..1; map = manifold pressure / ambient; fuel = share of cylinders getting fuel; cranking 0/1. Gear defaults to neutral. */
+  set({ rpm, throttle, map, fuel, cranking, gear = 0, shifting = false }) {
+    // A first report at steady speed is not a throttle blip.
+    const target = rpm * 2 * PI / 60;
+    this.rising = this.omegaTo > 60 && target > this.omegaTo;
+    this.omegaTo = target; this.thr = throttle; this.mapTo = clamp(map, 0.15, 0.99); this.fuel = fuel; this.cranking = cranking ? 1 : 0;
     // Fuel can resume on a closed throttle while the manifold is still under deep vacuum.
     const vacuum = clamp((this.mapTo - 0.15) / 0.15, 0, 1);
     const pumping = 0.12 + 0.11 * this.thr;
@@ -208,12 +235,22 @@ export class EngineSound {
       * clamp((0.55 - this.mapTo) / 0.18, 0, 1) * fuel;
     // How hard the engine is pulling. Zero below 20 % throttle and on fuel cut, so idle, cruise and overrun have no howl.
     const open = clamp((throttle - 0.2) / 0.5, 0, 1);
-    this.pullTarget = open * open * (3 - 2 * open) * fuel * clamp((rpm - 900) / 700, 0, 1);
+    const load = open * open * (3 - 2 * open);
+    // The automatic lift closes the throttle for the shift. Remember the
+    // preceding load until the clutch takes up and the throttle reopens.
+    if (gear && shifting) {
+      this.driveTarget = Math.max(this.driveTarget, this.drive);
+      this.shiftTarget = this.driveTarget;
+    } else {
+      this.driveTarget = gear ? Math.max(load, this.shiftMix) * clamp((rpm - 900) / 500, 0, 1) : 0;
+      this.shiftTarget = 0;
+    }
+    this.pullTarget = load * fuel * clamp((rpm - 900) / 700, 0, 1);
     // Closed throttle on fuel cut, above idle speed. The rev limiter cuts fuel with the throttle open, so it is not included.
     this.coastTarget = (1 - fuel) * clamp((0.15 - throttle) / 0.1, 0, 1) * clamp((rpm - 900) / 600, 0, 1);
     // Closed throttle above idle with fuel still on: a neutral rev dropping back.
     // While they are really dropping it carries on almost down to idle.
-    this.fallTarget = fuel * clamp((0.12 - throttle) / 0.1, 0, 1) * Math.max(clamp((rpm - 900) / 700, 0, 1), this.sinking * clamp((rpm - 760) / 220, 0, 1));
+    this.fallTarget = fuel * clamp((0.12 - throttle) / 0.1, 0, 1) * Math.max(clamp((rpm - 900) / 700, 0, 1), this.sinking * clamp((rpm - 860) / 640, 0, 1));
     this.flowTarget = pumping + (1 - pumping) * this.fuel * (0.3 + 0.7 * vacuum);
   }
   get rpm() { return this.omega * 60 / (2 * PI); }
@@ -244,10 +281,11 @@ export class EngineSound {
     this.sinking += (sink - this.sinking) * dt * (sink > this.sinking ? 10 : 4);                 // blends into the idle rather than switching
     // Revs climbing faster than any gear allows (over about 4000 rpm/s): the engine is running free and hardly loaded, so it
     // already has the voice of the falling revs, and the note runs over the top in one piece.
-    const rate = this.omega > 60 ? (this.omegaTo - this.omega) * 90 : 0; this.climb += ((rate < 2500 ? rate : 0) - this.climb) * dt * 40;
-    const loose = clamp((this.climb - 330) / 170, 0, 1) * clamp((560 - this.omega) / 130, 0, 1);
-    this.free += (loose - this.free) * dt * (loose > this.free ? 25 : 6);
-    if (this.free < 0.001) this.free = 0;
+    const rate = this.rising ? (this.omegaTo - this.omega) * 90 : 0; this.climb += ((rate < 2500 ? rate : 0) - this.climb) * dt * 40;
+    const loose = !this.cranking && this.thr > 0.05 ? clamp((this.climb - 330) / 170, 0, 1) * clamp((560 - this.omega) / 130, 0, 1) : 0;
+    this.free += (loose - this.free) * dt * (loose > this.free ? 65 : 6);
+    // At 96 kHz even a full attack starts below 0.001. Snap only the release to zero.
+    if (loose === 0 && this.free < 0.001) this.free = 0;
     this.fall += (this.fallTarget - this.fall) * dt * 25;
     this.ripple += (this.surge - this.ripple) * dt * 32;
     const dTheta = this.omega * dt * (1 + this.idle * this.ripple);
@@ -263,6 +301,7 @@ export class EngineSound {
     this.runnerFlow = 0; this.knock = 0;
     for (let i = 0; i < cyls.length; i++) this._cylinder(cyls[i], dTheta);
     this._intake(); this._exhaust(); this._mechanical();
+    this.intake *= 1 - 0.43 * this.drive; this.mech *= 1 - 0.4 * this.drive;
     this.exL *= this.gEx * s.exLevel; this.exR *= this.gEx * s.exLevel; this.intake *= this.gIn * s.inLevel * this.flowGain;
   }
 
@@ -350,7 +389,15 @@ export class EngineSound {
       // At half burn, excite a short resonance in the block and sill. At
       // idle the individual beats stand out, with timing and strength set by the burn.
       if (c.xb < 0.5 && xb >= 0.5) {
-        this.banks[c.bank].pulse += Math.min(c.Q, 400) * 61 / (1 + this.omega * this.omega * 0.00065);
+        const hit = Math.min(c.Q, 400) * 61 / (1 + this.omega * this.omega * 0.00065);
+        this.banks[c.bank].pulse += hit;
+        // Each near-side firing excites the sill. Opposite ends of the
+        // block rock it in opposite directions, in actual firing order.
+        if (c.bank === 0 && this.drive > 0) {
+          const strike = hit * clamp(c.Q / 1200, 0.3, 1.8);
+          this.drivePulse += strike;
+          this.rockPulse += strike * c.arm;
+        }
       }
       if (xb > c.xb) { dq = c.Q * (xb - c.xb); c.xb = xb; }
     }
@@ -402,17 +449,21 @@ export class EngineSound {
     if (this.omega < 5) this.pPlenum += (PATM - this.pPlenum) * dt * 3;
     const hiss = this.inNoise.lp(this.rng.bi()) * Math.abs(Ud) * d.Z * 0.05;
     const back = -this.ductTip.lp(d.outF) * 0.96;
-    this.intake = d.outF + back + hiss;
+    this.intake = (d.outF + back + hiss) * (1 - 0.985 * Math.min(1, this.free + this.fall));
     d.send(d.outB + d.Z * Ud, back);
   }
 
   _exhaust() {
     const s = this.spec;
-    let L = 0, R = 0, shutSize = 0;
+    let L = 0, R = 0, shutSize = 0, fallL = 0, fallR = 0;
     // Leave some pumping noise on fuel cut. Ease into the cut over ~14 ms
     // so even a hard limiter transition does not step the waveform.
     this.coast += this.dt * 30 * (this.coastTarget - this.coast);
     this.pull += this.dt * 60 * (this.pullTarget - this.pull);
+    this.drive += this.dt * 60 * (this.driveTarget - this.drive);
+    this.shiftMix += this.dt * (this.shiftTarget ? 22 : 8) * (this.shiftTarget - this.shiftMix);
+    if (!this.driveTarget && this.drive < 0.00001) this.drive = 0;
+    if (!this.shiftTarget && this.shiftMix < 0.00001) this.shiftMix = 0;
     this.flowGain += this.dt * 72 * (this.flowTarget - this.flowGain);
     this.exFlow -= this.exFlow * this.dt * 6;
     for (let k = 0; k < 2; k++) {
@@ -464,9 +515,15 @@ export class EngineSound {
         b.coastComb.write(even);
         rad += s.coast * this.coast * (0.1 * b.coastHp.hp(even) + 0.18 * b.coastBp.run(even));
       }
-      if (this.fall > 1e-4 || this.fallTarget > 0) rad += s.fall * this.fall * (this._falling(b, t.outF + back) - 0.85 * rad);
+      if (this.fall > 1e-4 || this.fallTarget > 0 || this.free > 0) {
+        // Keep the pipe sound separate from the direct idle signal. Crossfading
+        // through the delayed filters twice cancels the note just above idle.
+        const mix = Math.max(this.fall, this.free, this.idle * this.sinking);
+        const delta = s.fall * mix * (this._falling(b, t.outF + back) - (0.85 + 0.15 * this.free) * rad);
+        fallL += delta * b.panL; fallR += delta * b.panR;
+      }
       if (this.fall + this.coast + this.free > 1e-4 || this.fallTarget + this.coastTarget > 0) shutSize += Math.abs(t.outF + back);
-      if (this.pull > 1e-4 || this.pullTarget > 0) rad += s.howl * this.pull * (this._howl(b, raw) - raw);
+      if (this.pull > 1e-4 || this.pullTarget > 0) rad += s.howl * this.pull * (1 - this.free) * (this._howl(b, raw) - raw);
       if (k === 0) {
         // A little of a slightly longer path from one sill, varying with flow. More of it cancels the
         // 130 Hz idle note between the banks.
@@ -478,10 +535,35 @@ export class EngineSound {
       L += rad * b.panL; R += rad * b.panR;
     }
     if (shutSize > 0) {
-      const w = Math.min(1, this.fall + this.coast + 0.9 * this.free), mid = 0.5 * (L + R), side = 0.5 * (L - R), one = (1 + 0.2 * this.coast) * this._shut(mid, shutSize);
-      L += w * (one + 0.1 * side + this.puffSide - L); R += w * (one - 0.1 * side - this.puffSide - R);
+      const w = Math.min(1, this.fall + this.coast + this.free);
+      const mid = 0.5 * (L + fallL + R + fallR), side = 0.5 * (L + fallL - R - fallR);
+      const one = (1 + 0.2 * this.coast) * this._shut(mid, shutSize);
+      L += w * (one + 0.1 * side + this.puffSide - L);
+      R += w * (one - 0.1 * side - this.puffSide - R);
+    }
+    if (this.drive > 0) {
+      const body = this._loaded(), edge = (0.14 + 0.24 * clamp((this.omega - 340) / 240, 0, 1)) * (1 - 0.7 * this.shiftMix);
+      L += this.drive * (body + edge * L - L);
+      R += this.drive * (body + edge * R - R);
     }
     this.exL = L; this.exR = R;
+  }
+
+  // The ACR pull has a strong single-bank note under the stereo exhaust.
+  // The sill gives it weight near 4000 rpm. The octave builds towards redline.
+  _loaded() {
+    const w = this.omega, shift = this.shiftMix;
+    this.drivePulse -= this.drivePulse * this.dt * 1050;
+    this.rockPulse -= this.rockPulse * this.dt * 1050;
+    const hard = clamp((w - 352) / 150, 0, 1);
+    const low = this.sillLow.run(this.sill.run(this.drivePulse));
+    const high = this.throat.run(this.drivePulse), roll = this.blockLow.run(this.rockPulse);
+    // Compensate for the weaker impulses at speed. During the lift let
+    // the low outlet pressure and turbulent flow carry through the cut.
+    const body = (low + (0.23 + 0.81 * hard) * high + (0.46 + 0.16 * hard) * roll) * (1 + 0.000093 * w * w);
+    const pipes = this.banks[0].pipes, out = this.shiftBody.run(pipes[pipes.length - 1].outF);
+    const air = this.rushLp.lp(this.rush.run(this.driveRng.bi())) * clamp((w - 90) / 230, 0, 1);
+    return body * (1 - 0.81 * shift) + 0.067 * shift * out + (6300 * this.pull + 13400 * shift) * air;
   }
 
   // Throttle shut, in gear or neutral, or revving freely, both banks together, measured against a recorded SRT. The falling note sits in the
@@ -490,24 +572,70 @@ export class EngineSound {
   _shut(mid, size) {
     const b = this.shut, rng = b.rng, w = this.omega;
     const half = clamp(0.4 * PI / Math.max(w, 1), 0.001, 0.029) * this.sr;
+    const dropping = this.fall * this.sinking;
+    const sweep = Math.min(1, dropping + this.free);
+    // Keep the near bank audible down to about 1100 rpm. Blend back to
+    // the high-speed sound between 3000 and 3500 rpm (w is in rad/s).
+    const lowSpeed = clamp((366 - w) / 52, 0, 1);
+    const decel = this.spec.fall * dropping * lowSpeed;
+    const bankMix = this.spec.fall * dropping * clamp((w - 116) / 60, 0, 1);
+    // Crossfade from rasp to rumble between about 2600 and 2000 rpm.
+    const upper = clamp((w - 206) / 64, 0, 1);
+    const rasp = decel * upper;
+    // On a neutral blip, the throttle shuts just before the revs crest.
+    // The overlap with the fading free-rev sound catches that first bark.
+    const lift = this.spec.fall * this.fall * clamp(4 * this.free - 0.012, 0, 1) * upper * lowSpeed;
+    const rumble = decel - rasp;
+    // Let the combined firing note lead after lift. Bring the lower bank
+    // note back gradually between 2000 and 1400 rpm as the exhaust quiets.
+    const overrun = Math.max(decel, lift);
+    const aboveIdle = clamp((w - 146) / 63, 0, 1);
+    const combined = overrun * aboveIdle;
+    const light = Math.min(1, this.fall + this.free);
     const blend = 0.4 - 0.22 * this.coast;                          // on fuel cut keep more of each bank's own beat
     b.pair.write(mid); const both = (1 - blend) * mid + blend * b.pair.read(half);
-    b.lp[0].a = b.lp[1].a = 1 - Math.exp(-2 * PI * clamp(w * 4, 330, 2400) * this.dt);
+    b.lp[0].a = b.lp[1].a = 1 - Math.exp(-2 * PI * clamp(w * (4 - sweep * 1.7), 315, 2400) * this.dt);
     const wander = b.wobble[1].lp(b.wobble[0].lp(rng.bi())) * Math.sqrt(this.sr / 25);
     const air = 0.12 * this.coast * b.air.run(rng.bi() * 0.5 * (size + b.level.lp(size)));
     b.delay.write(both + air);
-    const note = b.lp[1].lp(b.lp[0].lp(b.delay.read(this.sr * clamp(0.003 + 0.0002 * wander, 0.0005, 0.008))));
-    const peak = 1.57 * b.peak.lp(Math.abs(note)) + 1e-9, push = Math.max(0, note) / peak, k = Math.min(1.08, w / 290);
-    const gust = (3.4 - 1.6 * this.coast) * peak * Math.pow(k, 2.2) * Math.pow(Math.min(push, 1.4), 1.5);
+    const filtered = b.lp[1].lp(b.lp[0].lp(b.delay.read(this.sr * clamp(0.003 + (0.0002 - 0.00016 * light) * wander, 0.0005, 0.008))));
+    // Average adjacent crank revolutions to soften alternating pulses on the way down.
+    b.revolution.write(filtered);
+    const note = filtered + (aboveIdle > 0 ? 0.44 * decel * aboveIdle * (b.revolution.read(5 * half) - filtered) : 0);
+    // Estimate amplitude from two points a quarter firing cycle apart.
+    // This tracks a quick sweep without pumping at twice the firing rate.
+    b.quarter.write(note);
+    const q = b.quarter.read(half * 0.25);
+    const amp = Math.sqrt(b.amp.lp(note * note + q * q));
+    const slow = 1.57 * b.peak.lp(Math.abs(note));
+    // Keep turbulence from swelling when the note leaves a resonance.
+    const peak = slow + sweep * (Math.min(slow, amp) - slow) + 1e-9, push = Math.max(0, note) / peak, k = Math.min(1.08, w / 290);
+    const gust = (3.4 - 1.6 * this.coast) * (1 - 0.97 * light) * peak * Math.pow(k, 2.2) * Math.pow(Math.min(push, 1.4), 1.5);
     const n1 = rng.bi(), n2 = rng.bi();
     // The pipes ring at a fixed pitch around 150-250 Hz, kept going by rough air and by the pulses, while the note sinks past.
-    const rough = 5 * peak * (0.45 + Math.min(push, 1.4)) * rng.bi();
-    const body = b.body[0].run(rough) + 0.8 * b.body[1].run(rough) + 0.7 * b.bodyOct.run(note * note / peak);
-    const odd = 0.4 * (1 - this.coast) * clamp((w - 120) / 80, 0.3, 1) * b.uneven[this.theta | 0];
-    const grit = 4 * (1 - this.coast) * b.gritLp.lp(b.grit.run(peak * (0.4 + Math.min(push, 1.2)) * (1 + odd) * rng.bi()));
-    const sway = 1 + odd + 0.2 * clamp(b.beat[1].lp(b.beat[0].lp(rng.bi())) * Math.sqrt(this.sr / 30), -2, 2);
+    const rough = (5 - 2 * light - 1.8 * this.free - 1.6 * decel) * peak * (0.45 + Math.min(push, 1.4)) * rng.bi();
+    const bend = note * note / (slow + 1e-9);
+    // The short rasp on lift is driven by the pulses. As the revs fall,
+    // leave the lower pipe resonances ringing and reduce the airy noise.
+    const bark = b.bark.run(bend + 0.27 * rough);
+    const body = b.body[0].run(rough) + 0.8 * b.body[1].run(rough) + (0.82 + 0.65 * rumble - 0.8 * combined) * b.bodyOct.run(bend);
+    const uneven = (0.4 - 0.36 * light) * clamp((w - 120) / 80, 0.3, 1);
+    const odd = uneven * (1 - this.coast) * b.uneven[this.theta | 0];
+    const grain = peak * (0.4 + Math.min(push, 1.2)) * (1 + odd) * rng.bi();
+    const grit = (4 - 2.3 * light - 1.3 * this.free - 0.8 * rumble) * (1 - this.coast) * b.gritLp.lp(b.grit.run(grain));
+    const sway = 1 + odd + (0.2 - 0.16 * light - 0.03 * decel) * clamp(b.beat[1].lp(b.beat[0].lp(rng.bi())) * Math.sqrt(this.sr / 30), -2, 2);
     this.puffSide = 0.2 * b.puffSideLp.lp(b.puff[1].run(gust * n2));
-    return sway * note + body + grit + b.puffLp[1].lp(b.puffLp[0].lp(b.puff[0].run(gust * n1)));
+    const puff = b.puffLp[1].lp(b.puffLp[0].lp(b.puff[0].run(gust * n1)));
+    const carry = 1 + sweep * (320 / (amp + 46) - 1);
+    const bank = (335 + 45 * lowSpeed) * bankMix * (1 - 0.84 * combined) * this.lowNote;
+    const voice = (1 - 0.53 * bankMix + 0.5 * combined + 0.14 * rumble) * sway * note;
+    const resonance = 1.2 * rasp * (1 - 0.9 * lift) * bark;
+    // Excite the upper resonance at pressure crests, keeping the gaps quiet.
+    const crest = Math.min(push, 1.35);
+    const edge = b.edge.run(peak * crest * crest * (0.6 * crest * crest + 0.62 * n1));
+    const bite = lift * (0.25 * grit + 1.85 * edge + 0.6 * this.free * this.free * note);
+    const airNoise = (1 - 0.7 * overrun) * (grit + puff);
+    return bank + carry * (voice + resonance + bite + (1 - 0.38 * bankMix * (1 - lowSpeed)) * body + airNoise);
   }
 
   // One bank while the revs fall. Adding the outlet flow to itself half a bank firing (72 degrees) earlier leaves the
@@ -515,14 +643,27 @@ export class EngineSound {
   // tone two octaves up, heard as a whine. The octave has opposite sign in the two banks so they do not cancel.
   _falling(b, out) {
     const half = clamp(0.4 * PI / Math.max(this.omega, 1), 0.001, 0.029) * this.sr;
-    const pair = 0.5 * (out + b.fallComb.read(half)), even = 0.3 * pair + 0.7 * b.fallEven.read(half);
+    // A side pipe fires once for every two firings of the whole engine.
+    // Subtract successive half-periods on the near bank to isolate that lower note.
+    if (b === this.banks[0]) {
+      const bank = 0.12 * out - 0.88 * this.bankBeat.read(half);
+      this.bankBeat.write(bank);
+      const low = this.bankLow.run(bank);
+      this.lowNote = low / (1.57 * this.bankPeak.lp(Math.abs(low)) + 12);
+    }
+    const pair = 0.5 * (out + b.fallComb.read(half));
+    const memory = 0.7 + 0.11 * this.sinking;
+    const even = (1 - memory) * pair + memory * b.fallEven.read(half);
     b.fallComb.write(out); b.fallEven.write(even);
     const size = Math.abs(out), rough = b.fallRng.bi() * 0.5 * (b.fallLevel.lp(size) + size), note = b.fallBp.run(even);
     const peak = 1.57 * b.fallPeak.lp(Math.abs(note)) + 1e-9, sign = b === this.banks[1] ? -1 : 1;
     // the octave comes and goes as it passes the pipe resonances
-    const bent = 1.4 * sign * clamp((this.omega - 90) / 130, 0.35, 1) * note * note / peak, octave = 0.1 * bent + b.octHi.run(bent) + 0.2 * b.octLo.run(bent);
+    const lift = this.sinking * clamp((this.omega - 145) / 65, 0, 1);
+    const strength = 1.4 - 0.78 * Math.min(1, this.sinking + this.free) - 0.4 * lift;
+    const bent = strength * sign * clamp((this.omega - 90) / 130, 0.35, 1) * note * note / peak;
+    const octave = 0.1 * bent + b.octHi.run(bent) + 0.2 * b.octLo.run(bent);
     const high = Math.min(1, 366 / Math.max(this.omega, 1));             // no surge when fuel returns at high revs
-    return 4.5 * high * high * (b.fallHp.hp(note + octave) + 0.4 * b.fallAir.run(rough));
+    return 4.5 * high * high * (b.fallHp.hp(note + octave) + 0.04 * (1 - this.free) * b.fallAir.run(rough));
   }
 
   // Full-throttle voice of one bank. Averaging each pulse with the one a bank firing (144 degrees) earlier keeps the firing
@@ -559,7 +700,7 @@ export class EngineSound {
   _mechanical() {
     const rng = this.rng, dt = this.dt;
     // Evenly timed valve ticks ring the block as a steady high whistle once there is little combustion noise over them.
-    const quiet = 1 - 0.85 * Math.min(1, this.coast + 0.7 * this.fall);
+    const quiet = 1 - 0.85 * Math.min(1, this.coast + 0.7 * this.fall + this.free);
     const ex = quiet * (this.knockHp.hp(this.knock) * 2.2e-4 + this.tickLp.lp(this.tick * (0.6 + rng.bi())) * 2);
     const chatter = this.chatter.run(this.valveTick) + 0.93 * this.clack.run(this.valveTick);
     this.valveTick -= this.valveTick * dt * 2200;
@@ -583,7 +724,7 @@ const TAPS = 47;
 const UNEVEN = Float64Array.from({ length: 721 }, (_, d) => [0.5, 0.9, 1, 0.8, 0.9, 0.6].reduce((a, g, m) => a + g * Math.sin((m + 1) * d * PI / 360 + 2.4 * m * m), 0) / 1.4);
 
 // Loudness of the falling note by engine speed (rpm, gain): it fades steadily instead of swelling as the level control recovers.
-const FADE = [[900, 1.95], [1150, 1.31], [1400, 1.04], [1700, 1.08], [2000, 1.28], [2300, 1.58], [2650, 1.49], [3050, 1.9], [3500, 2.4], [4000, 2.7], [4500, 2.4], [5000, 1.8], [5500, 2.4]];
+const FADE = [[900, 1], [1150, 1.25], [1400, 1.85], [1800, 1.92], [2200, 2.35], [2600, 2.17], [3050, 2.6], [3500, 2.4], [4000, 2.7], [4500, 2.4], [5000, 1.8], [5500, 2.4]];
 function fade(rpm) {
   if (rpm <= FADE[0][0]) return FADE[0][1];
   for (let i = 1; i < FADE.length; i++) if (rpm < FADE[i][0]) { const [a, x] = FADE[i - 1], [b, y] = FADE[i]; return x + (y - x) * (rpm - a) / (b - a); }
@@ -635,7 +776,8 @@ export class Studio {
       this.ground[0].write(s0 + outside); this.ground[1].write(s1 + outside);
       let L = (1 - mix) * (s0 + outside + 0.16 * this.ground[0].read(173)) + mix * carL;
       let R = (1 - mix) * (s1 + outside + 0.16 * this.ground[1].read(191)) + mix * carR;
-      const wet = 0.16 - 0.11 * mix + 0.30 * e.idle;
+      // Long reflections beat against the direct pitch during a fast sweep.
+      const wet = (0.16 - 0.11 * mix) * (1 - 0.92 * e.fall * e.sinking) + 0.30 * e.idle;
       const f = this.fv; let sum = 0;
       for (let i = 0; i < 4; i++) sum += (f[i] = this.fdLp[i].lp(this.fdn[i].read(this.fl[i])) * 0.80);
       for (let i = 0; i < 4; i++) this.fdn[i].write((i & 1 ? R : L) * 0.5 + f[i] - 0.5 * sum);
@@ -649,8 +791,11 @@ export class Studio {
       const g = Math.pow((Math.sqrt(this.env) + 1e-4) / 0.9, -0.40) * 0.27;
       this.gain += 0.002 * ((g < 1.6 ? g : 1.6) - this.gain);
       this.fade += (this.fadeTo - this.fade) * 0.00055;
+      // Ease the gain through the overlap between the falling note and idle.
+      const falling = (1 - e.drive) * Math.min(1, e.fall + 0.75 * e.free) * (1 - Math.min(1, e.coast));
+      const level = 1 + falling * (fade(e.omega * 9.5493) - 1) + 0.7 * e.fall * (1 - e.fall) * e.idle;
       // Reach silence before the worklet suspends at 1 rad/s.
-      const k = this.gain * this.fade * this.fade * 1.15 * (1 + Math.min(1, e.fall + e.free) * (1 - Math.min(1, e.coast)) * (fade(e.omega * 9.5493) - 1)) * clamp((e.omega - 1) / 12, 0, 1);
+      const k = this.gain * this.fade * this.fade * 1.15 * level * clamp((e.omega - 1) / 12, 0, 1);
       outL[n] = limit(L * k); outR[n] = limit(R * k);
     }
   }

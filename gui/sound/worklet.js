@@ -1,4 +1,4 @@
-// AudioWorklet wrapper around engine_sound.js. Messages in: {rpm, throttle, map, fuel, cranking}, {mic}, {fade}.
+// AudioWorklet wrapper around engine_sound.js. Messages in: {rpm, throttle, map, fuel, cranking, gear, shifting}, {mic}, {fade}.
 import { EngineSound, Studio, RATE } from './engine_sound.js';
 
 class EngineProcessor extends AudioWorkletProcessor {

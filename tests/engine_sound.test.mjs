@@ -70,7 +70,7 @@ for (const [name, rpm, throttle, map] of POINTS) {
   check('a stopped engine goes quiet', rms(Q.subarray(RATE / 2)) < 0.02, rms(Q.subarray(RATE / 2)).toFixed(4));
 }
 {
-  const t0 = performance.now(); render(2, { rpm: 5000, throttle: 1, map: 0.97, fuel: 1 });
+  const t0 = performance.now(); render(2, { gear: 3, rpm: 5000, throttle: 1, map: 0.97, fuel: 1 });
   const load = (performance.now() - t0) / 2000;
   check('runs well inside real time', load < 0.6, `${(load * 100).toFixed(0)}% of one core here`);
 }
@@ -111,6 +111,25 @@ for (const [name, rpm, throttle, map] of POINTS) {
     return { rpm: 5800 - 1400 * t, throttle: 0, map: 0.16, fuel: 0 };
   });
   check('hot overrun pops and settles below cruise level', pops > 0 && coast.every(x => !bad(x) && rms(x.subarray(RATE)) < rms(light)), `${pops} pops, ${coast.map((x) => rms(x.subarray(RATE)).toFixed(3)).join('/')} against ${rms(light).toFixed(3)}`);
+}
+
+// Two loaded pulls and the automatic throttle lift between them.
+{
+  const [L, R] = render(2.3, t => {
+    if (t < 1) return { gear: 2, rpm: 4800, throttle: 1, map: 0.97, fuel: 1 };
+    if (t < 1.28) return { gear: t < 1.12 ? 2 : 3, shifting: true, rpm: 4800 - 2500 * (t - 1),
+      throttle: 0, map: 0.18, fuel: t < 1.08 ? 1 : 0 };
+    return { gear: 3, rpm: 4100, throttle: 1, map: 0.97, fuel: 1 };
+  });
+  const mono = L.map((v, i) => (v + R[i]) * 0.5);
+  const pull = mono.subarray(RATE * 0.5, RATE), next = mono.subarray(RATE * 1.8);
+  const bank = tone(pull, 200), octave = tone(pull, 400);
+  check('under power the low bank note carries the octave', bank > octave && octave > 0.1 * bank,
+    [bank, octave].map(x => x.toFixed(3)).join(' / '));
+  const lift = rms(mono.subarray(RATE * 1.14, RATE * 1.27));
+  check('upshift dips without dropping out and recovers cleanly', !bad(L) && !bad(R)
+    && lift > 0.15 * rms(pull) && lift < Math.min(rms(pull), rms(next)) && rms(next) > 0.7 * rms(pull),
+    [rms(pull), lift, rms(next)].map(x => x.toFixed(3)).join(' -> '));
 }
 
 // full-throttle howl: lifts 400-800 Hz under load and leaves everything else alone
@@ -190,7 +209,54 @@ for (const [name, rpm, throttle, map] of POINTS) {
 {
   const st = new Studio(new EngineSound(VIPER, { seed: 21 })), n = RATE * 3.2 / block | 0, L = new Float32Array(n * block), R = new Float32Array(n * block);
   const at = (t) => (t < 0.8 ? 800 : t < 1 ? 800 + 12500 * (t - 0.8) : Math.max(800, 3300 - 1200 * (t - 1)));
-  for (let i = 0; i < n; i++) { const t = i * block / RATE, up = t > 0.8 && t < 1; st.e.set({ rpm: at(t), throttle: up ? 0.5 : t < 0.8 ? 0.01 : 0, map: up ? 0.8 : 0.26, fuel: 1 }); st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block)); }
+  let free = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i * block / RATE, up = t > 0.8 && t < 1;
+    st.e.set({ rpm: at(t), throttle: up ? 0.5 : t < 0.8 ? 0.01 : 0, map: up ? 0.8 : 0.26, fuel: 1 });
+    st.render(L.subarray(i * block, (i + 1) * block), R.subarray(i * block, (i + 1) * block));
+    if (up) free = Math.max(free, st.e.free);
+  }
+  check('neutral blip: free blend rises during acceleration and releases by idle', free > 0.9 && st.e.free === 0);
+  // Compare the bright part of the exhaust to the total level, so louder alone cannot pass.
+  const brightness = (start) => {
+    const a = 1 - Math.exp(-2 * Math.PI * 1100 / RATE);
+    let low = 0, mid = 0, bright = 0, total = 0;
+    for (let i = start * RATE | 0; i < (start + 0.2) * RATE; i++) {
+      low += a * (L[i] - low);
+      const high = L[i] - low;
+      mid += a * (high - mid);
+      bright += (high - mid) ** 2;
+      total += L[i] ** 2;
+    }
+    return Math.sqrt(bright / total);
+  };
+  const attack = brightness(1.07), tail = brightness(1.65);
+  check('neutral lift: brief rasp gives way to the rumble', attack > 1.5 * tail, `brightness ${attack.toFixed(3)} to ${tail.toFixed(3)}`);
+  // Follow both firing rates through the sweep so a moving pitch cannot smear the measurement.
+  const order = (k, start, end) => {
+    let phase = 0, x = 0, y = 0;
+    for (let i = Math.round(start * RATE); i < end * RATE; i++) {
+      phase += 2 * Math.PI * k * at(i / RATE) / (60 * RATE);
+      x += L[i] * Math.cos(phase); y += L[i] * Math.sin(phase);
+    }
+    return Math.hypot(x, y);
+  };
+  // The SRT's combined firing note leads during the descent. A dominant half-rate
+  // note here adds a persistent purr. Check short windows to avoid phase cancellation.
+  const ratios = [1.35, 1.5, 1.65, 1.8, 1.95].map(t => order(2.5, t, t + 0.15) / order(5, t, t + 0.15));
+  check('neutral decel: bank stays underneath the main note from 2880 to 1980 rpm',
+    ratios.every(r => r > 0.05 && r < 0.4), ratios.map(r => r.toFixed(2)).join(' / '));
+  check('neutral decel: high-frequency grain recedes after lift', brightness(1.95) < 0.05);
+  // As the short rasp dies away, the near bank should still be audible around 1500 rpm.
+  const low = order(2.5, 2.45, 2.59), high = order(5, 2.45, 2.59);
+  check('neutral decel: lower note holds through 1500 rpm', low > 0.75 * high, `bank / combined ${(low / high).toFixed(2)}`);
+  const levels = [];
+  for (let i = 0; i < 18; i++) {
+    const start = Math.round((1.3 + i * 0.05) * RATE);
+    levels.push(20 * Math.log10(rms(L.subarray(start, start + RATE * 0.05))));
+  }
+  const jump = Math.max(...levels.slice(1).map((v, i) => Math.abs(v - levels[i])));
+  check('neutral blip: no abrupt pulses from 2940 to 1860 rpm', jump < 3, `largest 50 ms change ${jump.toFixed(2)} dB`);
   const lv = [2900, 2100, 1300].map((r) => { const c = (1 + (3300 - r) / 1200) * RATE | 0; return 20 * Math.log10(rms(L.subarray(c - RATE * 0.12, c + RATE * 0.12))); });
   check('falling revs: fade steadily, no swell', lv[0] > lv[1] + 0.5 && lv[1] > lv[2] + 0.5 && lv[0] - lv[2] < 9, lv.map((v) => v.toFixed(1)).join(' / ') + ' dB at 2900 / 2100 / 1300 rpm');
 }
