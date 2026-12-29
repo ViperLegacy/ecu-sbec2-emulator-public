@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Dependency-free static server for the 68HC11 emulator GUI. Serves this folder (emulator/).
+// /wiki/ is ../wiki/index.html (built by wiki/build_html.py); the public site has a copy.
 //   node emulator/serve.mjs [--port 8732] [--host 127.0.0.1]      then open the printed URL
 // Environment: PORT, HOST. Only GET/HEAD; no directory listings; paths outside the folder are refused.
 import { createServer } from 'node:http';
@@ -8,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, normalize, extname, sep, relative } from 'node:path';
 
 const root = dirname(fileURLToPath(import.meta.url));
+const wikiPage = join(root, '..', 'wiki', 'index.html');
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def; };
 const port = Number(arg('--port', process.env.PORT || 8732));
@@ -26,8 +28,9 @@ async function handler(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); return res.end(); }
     let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     if (p.endsWith('/')) p += 'index.html';
-    const file = normalize(join(root, p));
-    if (file !== root && !file.startsWith(root + sep)) { res.writeHead(403); return res.end('forbidden'); }
+    const file = p === '/wiki/index.html' ? wikiPage : normalize(join(root, p));
+    if (file !== root && file !== wikiPage && !file.startsWith(root + sep)) { res.writeHead(403); return res.end('forbidden'); }
+    if (p === '/wiki') { res.writeHead(302, { Location: '/wiki/' }); return res.end(); }
     let st;
     try { st = await stat(file); } catch { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found'); }
     if (st.isDirectory()) {

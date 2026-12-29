@@ -227,7 +227,7 @@ class App {
       } } }, 'Keep-alive ← browser'));
 
     const bar = h('header.toolbar',
-      h('div.brand', h('b', '68HC11 Emulator'), h('span.sub', { title: this.imageName }, ` SBEC2 · ${this.generic ? this.imageName : '04763555' + (this.imageInfo.stock ? '' : ' (' + this.imageName + ')')}`)),
+      h('div.brand', h('b', '68HC11 Emulator'), h('span.sub', { title: this.imageName }, ` SBEC2 · ${this.generic ? this.imageName : '04763555' + (this.imageInfo.stock ? '' : ' (' + this.imageName + ')')}`), h('a.wiki-link', { href: 'wiki/', target: '_blank', rel: 'noopener', title: 'Firmware wiki for the bundled 04763555 image: SCI commands, maps, tuning, checksum, writing back (opens in a new tab)' }, 'Wiki')),
       scenSel,
       h('div.grp', h('span.lbl', 'speed'), speedBtns, this.btnPause,
         h('button', { title: 'Execute one instruction (pauses)', on: { click: () => { this.togglePause(true); this.step('insn'); } } }, 'Step'),

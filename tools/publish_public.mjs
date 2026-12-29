@@ -8,7 +8,7 @@
 //   --dry-run  build the public tree in a temp folder and show the diff, but do not commit or push.
 //
 // The public tree is emulator/ as it is on disk (uncommitted edits included), minus local-only files, plus
-// CNAME (custom domain), .nojekyll (serve gui/ etc. as is) and a README header. The site needs no build step:
+// ../wiki/index.html as wiki/, CNAME (custom domain), .nojekyll (serve gui/ etc. as is) and a README header. The site needs no build step:
 // index.html loads gui/app.js and rom/viper_rom.js (flash image + data bundled) as ES modules.
 // Requires git and an authenticated gh CLI with write access to the repo.
 
@@ -67,7 +67,7 @@ function copyTree(from, to, rel = '') {
 function sourceInfo() {
   const g = (args) => tryRun('git', ['-C', src, ...args]);
   const head = g(['rev-parse', '--short', 'HEAD']);
-  const dirty = g(['status', '--porcelain', '--', '.']);
+  const dirty = g(['status', '--porcelain', '--', '.', '../wiki']);
   return head.ok ? `${head.out}${dirty.ok && dirty.out ? ' + uncommitted changes' : ''}` : 'unknown';
 }
 
@@ -87,6 +87,10 @@ if (isEmpty) run('git', ['-C', work, 'checkout', '--quiet', '-B', 'main']);
 // replace the tree (keep .git)
 for (const ent of fs.readdirSync(work)) if (ent !== '.git') fs.rmSync(path.join(work, ent), { recursive: true, force: true });
 copyTree(src, work);
+// the firmware wiki: one self-contained page, linked from the toolbar as wiki/
+const wiki = path.resolve(src, '../wiki/index.html');
+fs.mkdirSync(path.join(work, 'wiki'), { recursive: true });
+fs.copyFileSync(wiki, path.join(work, 'wiki', 'index.html'));
 fs.writeFileSync(path.join(work, 'CNAME'), domain + '\n');
 fs.writeFileSync(path.join(work, '.nojekyll'), '');
 const info = sourceInfo();

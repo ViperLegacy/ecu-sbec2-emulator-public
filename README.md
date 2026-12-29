@@ -1,5 +1,5 @@
 > Live: https://sbec2-emulator.viperecu.com/  
-> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, 68644ce) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
+> Published from the private ViperLegacy/ecu repo (ecu/sbec2/viper/emulator, fbcaea7) by `tools/publish_public.mjs`; do not edit here. Paths like `../data/...` or `../findings/...` below refer to that repo.
 
 # 68HC11 emulator (SBEC2 board model)
 
@@ -25,6 +25,9 @@ From `ecu/sbec2/viper`:
 node emulator/serve.mjs                 # then open http://localhost:8732/
 node emulator/serve.mjs --port 9000     # or PORT / HOST environment variables (loopback by default)
 ```
+
+The **Wiki** link in the toolbar opens the firmware wiki (`../wiki`). The local server and the public site both
+serve its `index.html` at `/wiki/`; run `python -I build_html.py` in `../wiki` after editing a page.
 
 Headless (from `ecu/sbec2/viper/emulator`):
 
